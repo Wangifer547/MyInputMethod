@@ -7,12 +7,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -130,8 +133,11 @@ fun SymbolPackManagerDialog(
     }
 
     val installedById = remember(installedPacks) { installedPacks.associateBy { it.id } }
-    val languagePacks = remember { SymbolPackManager.CATALOG.filter { it.group == SymbolPackGroup.LANGUAGES } }
-    val emojiPacks = remember { SymbolPackManager.CATALOG.filter { it.group == SymbolPackGroup.EMOJI_EXT } }
+    val groupedCatalog = remember {
+        SymbolPackGroup.entries.map { group ->
+            group to SymbolPackManager.CATALOG.filter { it.group == group }
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -169,7 +175,10 @@ fun SymbolPackManagerDialog(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
+                        .navigationBarsPadding()
+                        .imePadding()
                         .padding(horizontal = 16.dp),
+                    contentPadding = PaddingValues(bottom = 44.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     item {
@@ -211,51 +220,29 @@ fun SymbolPackManagerDialog(
                         }
                     }
 
-                    item {
-                        Text(
-                            SymbolPackGroup.LANGUAGES.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
+                    groupedCatalog.forEach { (group, packs) ->
+                        item {
+                            Text(
+                                group.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
 
-                    items(languagePacks, key = { it.id }) { pack ->
-                        val installed = installedById[pack.id]
-                        SymbolPackRow(
-                            pack = pack,
-                            installed = installed,
-                            isDownloading = pack.id in downloadingIds,
-                            isRemoving = pack.id in removingIds,
-                            onPreview = { openPreview(pack, installed != null) },
-                            onDownload = { startParallelDownload(pack) },
-                            onRemove = { startUninstall(pack) }
-                        )
+                        items(packs, key = { it.id }) { pack ->
+                            val installed = installedById[pack.id]
+                            SymbolPackRow(
+                                pack = pack,
+                                installed = installed,
+                                isDownloading = pack.id in downloadingIds,
+                                isRemoving = pack.id in removingIds,
+                                onPreview = { openPreview(pack, installed != null) },
+                                onDownload = { startParallelDownload(pack) },
+                                onRemove = { startUninstall(pack) }
+                            )
+                        }
                     }
-
-                    item {
-                        Text(
-                            SymbolPackGroup.EMOJI_EXT.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
-                    }
-
-                    items(emojiPacks, key = { it.id }) { pack ->
-                        val installed = installedById[pack.id]
-                        SymbolPackRow(
-                            pack = pack,
-                            installed = installed,
-                            isDownloading = pack.id in downloadingIds,
-                            isRemoving = pack.id in removingIds,
-                            onPreview = { openPreview(pack, installed != null) },
-                            onDownload = { startParallelDownload(pack) },
-                            onRemove = { startUninstall(pack) }
-                        )
-                    }
-
-                    item { Spacer(Modifier.height(24.dp)) }
                 }
             }
         }
@@ -390,17 +377,28 @@ private fun SymbolPackPreviewDialog(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            val isWide = category.columns <= 3
                             category.items.forEach { sym ->
                                 Box(
                                     modifier = Modifier
-                                        .size(38.dp)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0xFFF3F6F5)),
+                                        .background(Color(0xFFF3F6F5))
+                                        .then(
+                                            if (isWide) {
+                                                Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                            } else {
+                                                Modifier.size(38.dp)
+                                            }
+                                        ),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = sym,
-                                        fontSize = if (category.id.startsWith("emoji")) 20.sp else 16.sp
+                                        fontSize = when {
+                                            isWide -> 13.sp
+                                            category.id.startsWith("emoji") -> 20.sp
+                                            else -> 16.sp
+                                        }
                                     )
                                 }
                             }

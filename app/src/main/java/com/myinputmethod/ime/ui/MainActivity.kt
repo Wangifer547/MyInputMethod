@@ -15,12 +15,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -200,6 +202,7 @@ private fun SettingsApp(preferences: ImePreferences) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .navigationBarsPadding()
                 .imePadding()
         ) {
             when (currentRoute) {
@@ -317,6 +320,7 @@ private fun HomeSettingsPage(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(bottom = 44.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
@@ -386,7 +390,7 @@ private fun HomeSettingsPage(
                 MenuEntryRow(
                     icon = Icons.Outlined.EmojiEmotions,
                     title = "符号与表情扩展包",
-                    subtitle = "日语假名、俄语、食物/动物/国旗 Emoji 按需下载",
+                    subtitle = "角标、音标、拼音、注音、制表、土音、藏文、假名、俄语、颜文字、Emoji",
                     onClick = onOpenSymbolPackManager
                 )
                 MenuDivider()
@@ -436,6 +440,7 @@ private fun InputSettingsPage(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(bottom = 44.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
@@ -487,6 +492,7 @@ private fun ShuangpinSchemesPage(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(bottom = 44.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -544,6 +550,7 @@ private fun KeyboardSettingsPage(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(bottom = 44.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
@@ -558,7 +565,7 @@ private fun KeyboardSettingsPage(
                 MenuEntryRow(
                     icon = Icons.Outlined.EmojiEmotions,
                     title = "符号与 Emoji 扩展包",
-                    subtitle = "日语平/片假名、俄语、美食/动物/国旗 Emoji",
+                    subtitle = "16 套按需下载：角标/音标/注音/制表/藏文/假名/颜文字/Emoji",
                     onClick = onOpenSymbolPackManager
                 )
             }
@@ -618,6 +625,7 @@ private fun AppearanceSettingsPage(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(bottom = 44.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
@@ -685,6 +693,7 @@ private fun VoiceSettingsPage() {
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(bottom = 44.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
@@ -709,6 +718,7 @@ private fun TestSandboxPage() {
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(bottom = 44.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -761,6 +771,7 @@ private fun AboutPage() {
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(bottom = 44.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {

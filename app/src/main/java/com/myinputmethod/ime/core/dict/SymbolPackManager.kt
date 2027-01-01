@@ -10,7 +10,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 enum class SymbolPackGroup(val title: String) {
-    LANGUAGES("外语字符扩展包"),
+    SPECIAL_SYMBOLS("符号、音标与颜文字"),
+    LANGUAGES("民族与外语字符"),
     EMOJI_EXT("Emoji 分类扩展包")
 }
 
@@ -31,10 +32,10 @@ data class InstalledSymbolPack(
 )
 
 /**
- * Lightweight, fully async on-demand manager for Symbol & Emoji extension packs.
+ * Lightweight, fully async on-demand manager for 16 Symbol, Script, Phonetic & Emoji extension packs.
  *
  * Anti-OOM / anti-jank guarantees:
- * - Each JSON pack is 0.5–1.2 KB on disk (`filesDir/symbol_packs/<id>.json`).
+ * - Each JSON pack is 0.4–1.2 KB on disk (`filesDir/symbol_packs/<id>.json`).
  * - All network and disk operations strictly run on [Dispatchers.IO].
  * - Atomic temp-file write prevents corrupt reads during concurrent downloads or uninstalls.
  */
@@ -48,6 +49,73 @@ object SymbolPackManager {
     private val json = Json { ignoreUnknownKeys = true }
 
     val CATALOG: List<SymbolPackInfo> = listOf(
+        // Group 1: Special symbols, phonetics & kaomoji
+        SymbolPackInfo(
+            id = "kaomoji",
+            name = "颜文字",
+            description = "30 个常用可爱与趣味颜文字表情（(≧▽≦) 等）",
+            group = SymbolPackGroup.SPECIAL_SYMBOLS,
+            remotePath = "symbol_packs/kaomoji.json",
+            remoteSizeBytes = 681L
+        ),
+        SymbolPackInfo(
+            id = "superscript_subscript",
+            name = "角标（上下标与分数）",
+            description = "完整上标 ⁰¹²³、下标 ₀₁₂₃、角标字母与分数符号",
+            group = SymbolPackGroup.SPECIAL_SYMBOLS,
+            remotePath = "symbol_packs/superscript_subscript.json",
+            remoteSizeBytes = 588L
+        ),
+        SymbolPackInfo(
+            id = "ipa_phonetic",
+            name = "国际音标 (IPA)",
+            description = "66 个英语及通用国际音标元音、辅音与重音长音符",
+            group = SymbolPackGroup.SPECIAL_SYMBOLS,
+            remotePath = "symbol_packs/ipa_phonetic.json",
+            remoteSizeBytes = 542L
+        ),
+        SymbolPackInfo(
+            id = "pinyin_tones",
+            name = "汉语拼音（带声调）",
+            description = "全套四声带调韵母 ā á ǎ à、ǖ ǘ ǚ ǜ 及大小写",
+            group = SymbolPackGroup.SPECIAL_SYMBOLS,
+            remotePath = "symbol_packs/pinyin_tones.json",
+            remoteSizeBytes = 479L
+        ),
+        SymbolPackInfo(
+            id = "bopomofo_zhuyin",
+            name = "注音符号 (ㄅㄆㄇㄈ)",
+            description = "完整 37 个注音字母与四声调号",
+            group = SymbolPackGroup.SPECIAL_SYMBOLS,
+            remotePath = "symbol_packs/bopomofo_zhuyin.json",
+            remoteSizeBytes = 401L
+        ),
+        SymbolPackInfo(
+            id = "box_drawing",
+            name = "制表符与方框线条",
+            description = "细线、粗线、双线、圆角制表框线与块状填充符",
+            group = SymbolPackGroup.SPECIAL_SYMBOLS,
+            remotePath = "symbol_packs/box_drawing.json",
+            remoteSizeBytes = 494L
+        ),
+        SymbolPackInfo(
+            id = "dialect_phonetic",
+            name = "土音与方言符号",
+            description = "方言扩展注音（ㄪㄫㆠ…）、五度调值符与常用粤语/方言字",
+            group = SymbolPackGroup.SPECIAL_SYMBOLS,
+            remotePath = "symbol_packs/dialect_phonetic.json",
+            remoteSizeBytes = 540L
+        ),
+
+        // Group 2: Minority & world scripts
+        SymbolPackInfo(
+            id = "tibetan",
+            name = "藏文字符",
+            description = "完整 30 个基本辅音、元音附标、藏文数字与标点",
+            group = SymbolPackGroup.LANGUAGES,
+            remotePath = "symbol_packs/tibetan.json",
+            remoteSizeBytes = 536L
+        ),
         SymbolPackInfo(
             id = "jp_hiragana",
             name = "日语平假名",
@@ -74,12 +142,14 @@ object SymbolPackManager {
         ),
         SymbolPackInfo(
             id = "greek_latin",
-            name = "希腊字母与欧洲拉丁音标",
+            name = "希腊字母与拉丁扩展",
             description = "完整希腊字母（α–ω / Α–Ω）与常见带音符拉丁字母",
             group = SymbolPackGroup.LANGUAGES,
             remotePath = "symbol_packs/greek_latin.json",
             remoteSizeBytes = 647L
         ),
+
+        // Group 3: Emoji packs
         SymbolPackInfo(
             id = "emoji_food",
             name = "Emoji · 美食与饮品",
