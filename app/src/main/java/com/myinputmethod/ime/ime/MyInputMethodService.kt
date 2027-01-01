@@ -1,0 +1,542 @@
+package com.myinputmethod.ime.ime
+
+import android.content.res.Configuration
+import android.inputmethodservice.InputMethodService
+import android.util.Log
+import android.util.TypedValue
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.widget.LinearLayout
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import com.myinputmethod.ime.core.engine.DictionaryRepository
+import com.myinputmethod.ime.core.engine.EngineResult
+import com.myinputmethod.ime.core.engine.InputEngine
+import com.myinputmethod.ime.core.engine.MoqiShuangpinEngine
+import com.myinputmethod.ime.core.engine.SqliteUserDictStore
+import com.myinputmethod.ime.core.prefs.ImePreferences
+import com.myinputmethod.ime.core.prefs.ImeSettings
+import com.myinputmethod.ime.core.state.EnterAction
+import com.myinputmethod.ime.core.state.ImeStateMachine
+import com.myinputmethod.ime.core.state.InputLanguage
+import com.myinputmethod.ime.core.state.KeyboardMode
+import com.myinputmethod.ime.core.theme.KeyboardTheme
+import com.myinputmethod.ime.core.theme.PresetThemes
+import com.myinputmethod.ime.core.voice.StubVoiceRecognizer
+import com.myinputmethod.ime.core.voice.VoiceRecognizer
+import com.myinputmethod.ime.core.voice.VoiceState
+import com.myinputmethod.ime.ime.model.KeyAction
+import com.myinputmethod.ime.ime.model.KeyboardLayouts
+import com.myinputmethod.ime.ime.view.CandidateBarView
+import com.myinputmethod.ime.ime.view.KeyboardCanvasView
+import com.myinputmethod.ime.ime.view.NumpadSymbolRailView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Rock-solid native Android InputMethodService.
+ *
+ * Phase 2 upgrades:
+ * - Real 8,529-char + 120,000-word [DictionaryRepository] loaded asynchronously on Dispatchers.IO (~150ms).
+ * - [MoqiShuangpinEngine] supporting exact Moqi Ziranma word-internal single aux + custom Shuangpin live reload.
+ * - [SqliteUserDictStore] for automatic user frequency learning and long-press candidate deletion.
+ */
+class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, CandidateBarView.Listener {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private lateinit var preferences: ImePreferences
+    private val dictionaryRepository = DictionaryRepository()
+    private lateinit var userDictStore: SqliteUserDictStore
+    private lateinit var inputEngine: InputEngine
+
+    private val stateMachine = ImeStateMachine()
+    private val voiceRecognizer: VoiceRecognizer = StubVoiceRecognizer()
+
+    private var settings: ImeSettings = ImeSettings()
+    private var loadedDictVersion: Int = -1
+    private var navBarBottomInsetPx: Int = 0
+    private var bannerClearJob: Job? = null
+
+    private var rootContainer: LinearLayout? = null
+    private var candidateBarView: CandidateBarView? = null
+    private var keyboardBodyRow: LinearLayout? = null
+    private var numpadSymbolRailView: NumpadSymbolRailView? = null
+    private var keyboardView: KeyboardCanvasView? = null
+    private var bottomSpacer: View? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        preferences = ImePreferences(applicationContext)
+        userDictStore = SqliteUserDictStore(applicationContext)
+        inputEngine = MoqiShuangpinEngine(dictionaryRepository, userDictStore)
+
+        // Load core bundled dictionary once off the main thread (~28 MB RAM); extras live on disk in SQLite
+        loadCoreDictionaryAsync()
+
+        serviceScope.launch {
+            preferences.settingsFlow.collectLatest { updated ->
+                val dictChanged = loadedDictVersion >= 0 && updated.dictReloadVersion != loadedDictVersion
+                settings = updated
+                val scheme = updated.resolvedActiveScheme()
+                if (inputEngine.activeScheme != scheme) {
+                    inputEngine.setScheme(scheme)
+                    stateMachine.clearComposing()
+                }
+                if (dictChanged) {
+                    loadedDictVersion = updated.dictReloadVersion
+                    dictionaryRepository.invalidateExtraCache()
+                    showTransientBanner("扩展词库已同步生效")
+                } else if (loadedDictVersion < 0) {
+                    loadedDictVersion = updated.dictReloadVersion
+                }
+                renderAll()
+            }
+        }
+
+        serviceScope.launch {
+            voiceRecognizer.state.collectLatest { voiceState ->
+                when (voiceState) {
+                    is VoiceState.Result -> {
+                        commitDirectText(voiceState.text)
+                        stateMachine.showStatusBanner(null)
+                        renderAll()
+                    }
+                    is VoiceState.Notice -> {
+                        showTransientBanner(voiceState.message)
+                    }
+                    is VoiceState.Listening -> {
+                        stateMachine.showStatusBanner("正在聆听… ${voiceState.partialText}")
+                        renderAll()
+                    }
+                    is VoiceState.Processing -> {
+                        stateMachine.showStatusBanner("正在识别中英语音…")
+                        renderAll()
+                    }
+                    VoiceState.Idle -> Unit
+                }
+            }
+        }
+    }
+
+    override fun onCreateInputView(): View {
+        val candidateBar = CandidateBarView(this).also {
+            it.listener = this
+            candidateBarView = it
+        }
+        val symbolRail = NumpadSymbolRailView(this).also {
+            it.onSymbolClick = { symbol -> onKeyAction(KeyAction.Symbol(symbol)) }
+            it.visibility = View.GONE
+            numpadSymbolRailView = it
+        }
+        val keyboard = KeyboardCanvasView(this).also {
+            it.listener = this
+            keyboardView = it
+        }
+        val bodyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(
+                symbolRail,
+                LinearLayout.LayoutParams(
+                    dpToPx(64),
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            addView(
+                keyboard,
+                LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
+                )
+            )
+        }
+        keyboardBodyRow = bodyRow
+
+        val spacer = View(this).also {
+            bottomSpacer = it
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(
+                candidateBar,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            addView(
+                bodyRow,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            addView(
+                spacer,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dpToPx(settings.bottomPaddingExtraDp)
+                )
+            )
+        }
+        rootContainer = container
+
+        ViewCompat.setOnApplyWindowInsetsListener(container) { _, insets ->
+            val navInsets = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
+            if (navBarBottomInsetPx != navInsets.bottom) {
+                navBarBottomInsetPx = navInsets.bottom
+                updateBottomSpacer()
+            }
+            insets
+        }
+
+        renderAll()
+        return container
+    }
+
+    override fun onEvaluateFullscreenMode(): Boolean = false
+
+    override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        super.onStartInput(attribute, restarting)
+        inputEngine.reset()
+        val inputType = attribute?.inputType ?: 0
+        val imeOptions = attribute?.imeOptions ?: 0
+        stateMachine.onStartEditor(inputType = inputType, imeOptions = imeOptions)
+        renderAll()
+    }
+
+    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInputView(info, restarting)
+        keyboardView?.cancelActiveTouches()
+        renderAll()
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        super.onFinishInputView(finishingInput)
+        keyboardView?.cancelActiveTouches()
+        currentInputConnection?.finishComposingText()
+        inputEngine.reset()
+        stateMachine.clearComposing()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        renderAll()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        serviceScope.cancel()
+        if (::userDictStore.isInitialized) {
+            userDictStore.close()
+        }
+    }
+
+    // --- KeyboardCanvasView.Listener ---
+
+    override fun onKeyAction(action: KeyAction) {
+        val ic = currentInputConnection ?: return
+        val currentState = stateMachine.state
+
+        when (action) {
+            is KeyAction.Letter -> {
+                if (currentState.effectiveLanguage == InputLanguage.CHINESE) {
+                    val result = inputEngine.onKey(action.lowerChar)
+                    applyEngineResult(result)
+                } else {
+                    val out = if (currentState.isShiftActive) {
+                        action.lowerChar.uppercaseChar().toString()
+                    } else {
+                        action.lowerChar.toString()
+                    }
+                    ic.commitText(out, 1)
+                    stateMachine.consumeOneShotShift()
+                    renderAll()
+                }
+            }
+
+            is KeyAction.Symbol -> {
+                if (currentState.isComposing) {
+                    val committed = inputEngine.onSpace()
+                    applyEngineResult(committed)
+                }
+                ic.commitText(action.text, 1)
+            }
+
+            KeyAction.Backspace -> {
+                if (currentState.isComposing) {
+                    val result = inputEngine.onBackspace()
+                    applyEngineResult(result)
+                } else {
+                    val selected = ic.getSelectedText(0)
+                    if (!selected.isNullOrEmpty()) {
+                        ic.commitText("", 1)
+                    } else {
+                        ic.deleteSurroundingText(1, 0)
+                    }
+                }
+            }
+
+            KeyAction.Space -> {
+                if (currentState.isComposing) {
+                    val result = inputEngine.onSpace()
+                    applyEngineResult(result)
+                } else {
+                    ic.commitText(" ", 1)
+                }
+            }
+
+            KeyAction.Enter -> {
+                if (currentState.isComposing) {
+                    val result = inputEngine.onEnter()
+                    applyEngineResult(result)
+                } else {
+                    performEnterAction(currentState.enterAction)
+                }
+            }
+
+            KeyAction.Shift -> {
+                if (currentState.effectiveLanguage == InputLanguage.CHINESE && currentState.isComposing) {
+                    // Quick commit raw English letters while typing in Chinese mode
+                    val result = inputEngine.onEnter()
+                    applyEngineResult(result)
+                } else {
+                    stateMachine.tapShift()
+                    renderAll()
+                }
+            }
+
+            KeyAction.SplitSyllable -> {
+                if (currentState.effectiveLanguage == InputLanguage.CHINESE && currentState.isComposing) {
+                    val result = inputEngine.onKey(MoqiShuangpinEngine.SPLIT_DELIMITER)
+                    applyEngineResult(result)
+                }
+            }
+
+            KeyAction.ToggleLanguage -> {
+                if (currentState.isComposing) {
+                    val committed = inputEngine.onEnter()
+                    applyEngineResult(committed)
+                }
+                stateMachine.toggleLanguage()
+                renderAll()
+            }
+
+            is KeyAction.SwitchMode -> {
+                if (currentState.isComposing) {
+                    val committed = inputEngine.onSpace()
+                    applyEngineResult(committed)
+                }
+                stateMachine.switchKeyboardMode(action.mode)
+                renderAll()
+            }
+        }
+    }
+
+    override fun onCursorMove(delta: Int) {
+        if (delta == 0) return
+        val keyCode = if (delta > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+        repeat(kotlin.math.abs(delta)) {
+            sendDownUpKeyEvents(keyCode)
+        }
+    }
+
+    // --- CandidateBarView.Listener ---
+
+    override fun onSelectCandidate(index: Int) {
+        val result = inputEngine.onSelectCandidate(index)
+        applyEngineResult(result)
+    }
+
+    override fun onDeleteCandidate(index: Int) {
+        val target = stateMachine.state.candidates.getOrNull(index) ?: return
+        val result = inputEngine.onDeleteCandidate(index)
+        applyEngineResult(result)
+        showTransientBanner("已移除候选词：${target.text}")
+    }
+
+    override fun onClearComposing() {
+        val result = inputEngine.reset()
+        applyEngineResult(result)
+    }
+
+    override fun onVoiceClicked() {
+        voiceRecognizer.startListening()
+    }
+
+    override fun onCycleThemeClicked() {
+        val themes = PresetThemes.ALL
+        val currentIdx = themes.indexOfFirst { it.id == settings.themeId }.coerceAtLeast(0)
+        val nextTheme = themes[(currentIdx + 1) % themes.size]
+        serviceScope.launch {
+            preferences.setFollowSystemDark(false)
+            preferences.setThemeId(nextTheme.id)
+        }
+        showTransientBanner("已切换皮肤：${nextTheme.name}")
+    }
+
+    override fun onHideKeyboardClicked() {
+        requestHideSelf(0)
+    }
+
+    // --- Helpers ---
+
+    private fun applyEngineResult(result: EngineResult) {
+        val ic = currentInputConnection
+        if (result.committedText != null) {
+            ic?.commitText(result.committedText, 1)
+            stateMachine.clearComposing()
+        } else if (result.composingRaw.isNotEmpty()) {
+            ic?.setComposingText(result.composingRaw, 1)
+            stateMachine.updateComposing(
+                raw = result.composingRaw,
+                display = result.composingDisplay,
+                candidates = result.candidates
+            )
+        } else {
+            ic?.finishComposingText()
+            stateMachine.clearComposing()
+        }
+        renderAll()
+    }
+
+    private fun commitDirectText(text: String) {
+        if (text.isEmpty()) return
+        currentInputConnection?.commitText(text, 1)
+    }
+
+    private fun performEnterAction(action: EnterAction) {
+        val ic = currentInputConnection ?: return
+        val editorActionId = when (action) {
+            EnterAction.GO -> EditorInfo.IME_ACTION_GO
+            EnterAction.SEARCH -> EditorInfo.IME_ACTION_SEARCH
+            EnterAction.SEND -> EditorInfo.IME_ACTION_SEND
+            EnterAction.NEXT -> EditorInfo.IME_ACTION_NEXT
+            EnterAction.DONE -> EditorInfo.IME_ACTION_DONE
+            EnterAction.NEWLINE -> EditorInfo.IME_ACTION_NONE
+        }
+        if (editorActionId != EditorInfo.IME_ACTION_NONE) {
+            val handled = ic.performEditorAction(editorActionId)
+            if (!handled) {
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+            }
+        } else {
+            ic.commitText("\n", 1)
+        }
+    }
+
+    private fun resolveActiveTheme(): KeyboardTheme {
+        val selected = PresetThemes.findById(settings.themeId)
+        if (!settings.followSystemDark) return selected
+
+        val nightMask = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val systemIsDark = nightMask == Configuration.UI_MODE_NIGHT_YES
+        return if (systemIsDark && !selected.isDark) {
+            PresetThemes.OBSIDIAN_DARK
+        } else if (!systemIsDark && selected.isDark) {
+            PresetThemes.MOQI_CELADON
+        } else {
+            selected
+        }
+    }
+
+    private fun renderAll() {
+        val theme = resolveActiveTheme()
+        val scheme = inputEngine.activeScheme
+        val state = stateMachine.state
+
+        rootContainer?.setBackgroundColor(theme.backgroundColor)
+        keyboardBodyRow?.setBackgroundColor(theme.backgroundColor)
+        candidateBarView?.render(
+            state = state,
+            schemeName = scheme.shortName,
+            theme = theme,
+            showAuxHints = settings.showAuxHints && scheme.supportsAux
+        )
+
+        val showSymbolRail = state.keyboardMode == KeyboardMode.NUMBER
+        numpadSymbolRailView?.let { rail ->
+            rail.visibility = if (showSymbolRail) View.VISIBLE else View.GONE
+            if (showSymbolRail) {
+                rail.updateState(
+                    symbols = settings.numpadSymbolList(),
+                    theme = theme,
+                    heightScale = settings.keyboardHeightScale,
+                    hapticEnabled = settings.hapticFeedback
+                )
+            }
+        }
+
+        keyboardView?.updateState(
+            rows = KeyboardLayouts.buildRows(
+                state = state,
+                scheme = scheme,
+                showShuangpinHints = settings.showShuangpinHints
+            ),
+            theme = theme,
+            heightScale = settings.keyboardHeightScale,
+            hapticEnabled = settings.hapticFeedback
+        )
+        updateBottomSpacer(theme)
+    }
+
+    private fun updateBottomSpacer(theme: KeyboardTheme = resolveActiveTheme()) {
+        val spacer = bottomSpacer ?: return
+        val totalHeight = navBarBottomInsetPx + dpToPx(settings.bottomPaddingExtraDp)
+        if (spacer.layoutParams.height != totalHeight) {
+            spacer.layoutParams = spacer.layoutParams.apply { height = totalHeight }
+            spacer.requestLayout()
+        }
+        spacer.setBackgroundColor(theme.backgroundColor)
+    }
+
+    private fun showTransientBanner(message: String) {
+        bannerClearJob?.cancel()
+        stateMachine.showStatusBanner(message)
+        renderAll()
+        bannerClearJob = serviceScope.launch {
+            delay(2600L)
+            stateMachine.showStatusBanner(null)
+            renderAll()
+        }
+    }
+
+    private fun loadCoreDictionaryAsync() {
+        serviceScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { dictionaryRepository.loadFromAssets(applicationContext) }
+            }
+            result.onSuccess { stats ->
+                Log.i(
+                    TAG,
+                    "Core dict loaded: ${stats.charCount} chars, ${stats.coreWordEntries} core words, ${stats.extraPackCount} SQLite extra packs"
+                )
+                renderAll()
+            }.onFailure { err ->
+                Log.e(TAG, "Failed to load dictionary assets", err)
+                showTransientBanner("词库加载失败：${err.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun dpToPx(dp: Int): Int =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            dp.toFloat(),
+            resources.displayMetrics
+        ).toInt()
+
+    companion object {
+        private const val TAG = "MyInputMethodService"
+    }
+}
