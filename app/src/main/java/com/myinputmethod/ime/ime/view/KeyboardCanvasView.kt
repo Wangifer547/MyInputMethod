@@ -54,6 +54,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private val laidOutKeys = mutableListOf<LaidOutKey>()
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
     private var pressedKey: LaidOutKey? = null
+    private var pressedDownY: Float = 0f
+    private var swipeUpTriggered: Boolean = false
 
     // Spacebar horizontal swipe-to-move-cursor tracking
     private var spaceSwipeActive: Boolean = false
@@ -120,6 +122,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         handler.removeCallbacks(backspaceRepeatRunnable)
         activePointerId = MotionEvent.INVALID_POINTER_ID
         pressedKey = null
+        swipeUpTriggered = false
         spaceSwipeActive = false
         spaceSwipeConsumed = false
         invalidate()
@@ -180,6 +183,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
         val cornerRadius = dpToPx(theme.keyCornerRadiusDp)
         val shadowOffset = dpToPx(1.5f)
         val letterTextSize = spToPx(20f)
+        val iconKeyTextSize = spToPx(23f)
         val functionTextSize = spToPx(14f)
         val subTextSize = spToPx(9.5f)
 
@@ -187,6 +191,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
         for (item in laidOutKeys) {
             val isPressed = item === pressedKey
+            val isSwipeUpActive = isPressed && swipeUpTriggered && item.spec.swipeUpText != null
             val rect = item.rect
 
             // Subtle bottom elevation shadow
@@ -196,6 +201,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
             }
 
             keyPaint.color = when {
+                isSwipeUpActive -> theme.accentKeyColor
                 isPressed -> theme.keyPressedColor
                 item.spec.style == KeyStyle.ACCENT -> theme.accentKeyColor
                 item.spec.style == KeyStyle.FUNCTION -> theme.functionKeyColor
@@ -203,11 +209,21 @@ class KeyboardCanvasView @JvmOverloads constructor(
             }
             canvas.drawRoundRect(rect, cornerRadius, cornerRadius, keyPaint)
 
+            if (isSwipeUpActive) {
+                // Live visual confirmation: show the swipe-up digit/symbol large & bold!
+                primaryTextPaint.textSize = letterTextSize
+                primaryTextPaint.color = theme.accentTextColor
+                val centerY = rect.centerY() - (primaryTextPaint.descent() + primaryTextPaint.ascent()) / 2f
+                canvas.drawText(item.spec.swipeUpText!!, rect.centerX(), centerY, primaryTextPaint)
+                continue
+            }
+
             val isSingleChar = item.spec.label.length == 1
-            primaryTextPaint.textSize = if (isSingleChar && item.spec.style == KeyStyle.NORMAL) {
-                letterTextSize
-            } else {
-                functionTextSize
+            val isLargeIconKey = item.spec.action == KeyAction.Backspace || item.spec.action == KeyAction.Shift
+            primaryTextPaint.textSize = when {
+                isLargeIconKey -> iconKeyTextSize
+                isSingleChar && item.spec.style == KeyStyle.NORMAL -> letterTextSize
+                else -> functionTextSize
             }
             primaryTextPaint.color = if (item.spec.style == KeyStyle.ACCENT && !isPressed) {
                 theme.accentTextColor
@@ -217,6 +233,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
             val emphasizedPair = item.spec.emphasizedPair
             val subLabel = item.spec.subLabel
+            val swipeUpText = item.spec.swipeUpText
             val centerX = rect.centerX()
             if (emphasizedPair != null) {
                 // Draw active language larger & bold, inactive language smaller & muted on shared baseline
@@ -233,12 +250,26 @@ class KeyboardCanvasView @JvmOverloads constructor(
 
                 canvas.drawText(bigText, startX, baselineY, emphasizedMainPaint)
                 canvas.drawText(smallText, startX + bigW, baselineY, emphasizedSecondaryPaint)
-            } else if (subLabel != null) {
-                // Draw Shuangpin yunmu hint neatly near top-center, main letter slightly lower
+            } else if (subLabel != null && swipeUpText != null) {
+                // Both Shuangpin hint (top-left) and swipe-up digit/symbol (top-right)
+                subTextPaint.textSize = spToPx(8.8f)
+                subTextPaint.color = theme.subLabelTextColor
+                val topY = rect.top + rect.height() * 0.26f - (subTextPaint.descent() + subTextPaint.ascent()) / 2f
+                subTextPaint.textAlign = Paint.Align.LEFT
+                canvas.drawText(subLabel, rect.left + dpToPx(3.5f), topY, subTextPaint)
+                subTextPaint.textAlign = Paint.Align.RIGHT
+                canvas.drawText(swipeUpText, rect.right - dpToPx(3.5f), topY, subTextPaint)
+                subTextPaint.textAlign = Paint.Align.CENTER
+
+                val mainY = rect.top + rect.height() * 0.67f - (primaryTextPaint.descent() + primaryTextPaint.ascent()) / 2f
+                canvas.drawText(item.spec.label, centerX, mainY, primaryTextPaint)
+            } else if (subLabel != null || swipeUpText != null) {
+                // Single top hint (either Shuangpin hint or swipe-up digit/symbol)
                 subTextPaint.textSize = subTextSize
                 subTextPaint.color = theme.subLabelTextColor
-                val subY = rect.top + rect.height() * 0.29f - (subTextPaint.descent() + subTextPaint.ascent()) / 2f
-                canvas.drawText(subLabel, centerX, subY, subTextPaint)
+                subTextPaint.textAlign = Paint.Align.CENTER
+                val subY = rect.top + rect.height() * 0.27f - (subTextPaint.descent() + subTextPaint.ascent()) / 2f
+                canvas.drawText(subLabel ?: swipeUpText!!, centerX, subY, subTextPaint)
 
                 val mainY = rect.top + rect.height() * 0.66f - (primaryTextPaint.descent() + primaryTextPaint.ascent()) / 2f
                 canvas.drawText(item.spec.label, centerX, mainY, primaryTextPaint)
@@ -281,6 +312,22 @@ class KeyboardCanvasView @JvmOverloads constructor(
                             triggerHaptic()
                             listener?.onCursorMove(steps)
                         }
+                    } else if (pressedKey?.spec?.swipeUpText != null) {
+                        val thresholdPx = dpToPx(SWIPE_UP_THRESHOLD_DP)
+                        val dyUp = pressedDownY - y
+                        val nowSwipeUp = dyUp >= thresholdPx
+                        if (nowSwipeUp != swipeUpTriggered) {
+                            swipeUpTriggered = nowSwipeUp
+                            if (nowSwipeUp) triggerHaptic()
+                            invalidate()
+                        } else if (!nowSwipeUp && dyUp < dpToPx(10f)) {
+                            val hovered = findKeyAt(x, y)
+                            if (hovered !== pressedKey && hovered != null) {
+                                pressedKey = hovered
+                                pressedDownY = y
+                                invalidate()
+                            }
+                        }
                     } else {
                         val hovered = findKeyAt(x, y)
                         if (hovered !== pressedKey && hovered != null) {
@@ -288,6 +335,7 @@ class KeyboardCanvasView @JvmOverloads constructor(
                                 handler.removeCallbacks(backspaceRepeatRunnable)
                             }
                             pressedKey = hovered
+                            pressedDownY = y
                             invalidate()
                         }
                     }
@@ -321,6 +369,8 @@ class KeyboardCanvasView @JvmOverloads constructor(
         handler.removeCallbacks(backspaceRepeatRunnable)
         activePointerId = pointerId
         pressedKey = findKeyAt(x, y)
+        pressedDownY = y
+        swipeUpTriggered = false
         spaceSwipeActive = pressedKey?.spec?.action == KeyAction.Space
         spaceSwipeConsumed = false
         spaceLastX = x
@@ -339,15 +389,22 @@ class KeyboardCanvasView @JvmOverloads constructor(
     private fun commitAndClearPressedKey() {
         handler.removeCallbacks(backspaceRepeatRunnable)
         val key = pressedKey
+        val didSwipeUp = swipeUpTriggered
         val shouldSuppressSpace = spaceSwipeActive && spaceSwipeConsumed
         activePointerId = MotionEvent.INVALID_POINTER_ID
         pressedKey = null
+        swipeUpTriggered = false
         spaceSwipeActive = false
         spaceSwipeConsumed = false
         invalidate()
 
         if (key != null && key.spec.action != KeyAction.Backspace && !shouldSuppressSpace) {
-            listener?.onKeyAction(key.spec.action)
+            val swipeText = key.spec.swipeUpText
+            if (didSwipeUp && swipeText != null) {
+                listener?.onKeyAction(KeyAction.Symbol(swipeText))
+            } else {
+                listener?.onKeyAction(key.spec.action)
+            }
         }
     }
 
@@ -384,5 +441,6 @@ class KeyboardCanvasView @JvmOverloads constructor(
     companion object {
         private const val BACKSPACE_INITIAL_DELAY_MS = 380L
         private const val BACKSPACE_REPEAT_INTERVAL_MS = 65L
+        private const val SWIPE_UP_THRESHOLD_DP = 24f
     }
 }

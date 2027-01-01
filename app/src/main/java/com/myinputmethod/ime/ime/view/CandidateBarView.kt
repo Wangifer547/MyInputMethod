@@ -37,6 +37,7 @@ class CandidateBarView @JvmOverloads constructor(
     interface Listener {
         fun onSelectCandidate(index: Int)
         fun onDeleteCandidate(index: Int)
+        fun onToggleCandidateExpand()
         fun onClearComposing()
         fun onVoiceClicked()
         fun onCycleThemeClicked()
@@ -57,6 +58,7 @@ class CandidateBarView @JvmOverloads constructor(
 
     private val candidateScrollView: HorizontalScrollView
     private val candidateContainer: LinearLayout
+    private val expandButton: TextView
     private val clearButton: TextView
     private val dividerView: View
 
@@ -120,6 +122,9 @@ class CandidateBarView @JvmOverloads constructor(
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
         )
 
+        expandButton = createToolbarChip("⌄") { listener?.onToggleCandidateExpand() }.apply {
+            visibility = GONE
+        }
         clearButton = createToolbarChip("✕") { listener?.onClearComposing() }.apply {
             visibility = GONE
         }
@@ -132,6 +137,7 @@ class CandidateBarView @JvmOverloads constructor(
             candidateScrollView,
             LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         )
+        bottomRow.addView(expandButton)
         bottomRow.addView(clearButton)
 
         addView(bottomRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -144,7 +150,8 @@ class CandidateBarView @JvmOverloads constructor(
         state: ImeSessionState,
         schemeName: String,
         theme: KeyboardTheme,
-        showAuxHints: Boolean
+        showAuxHints: Boolean,
+        isCandidateExpanded: Boolean = false
     ) {
         this.theme = theme
         setBackgroundColor(theme.candidateBarColor)
@@ -153,17 +160,21 @@ class CandidateBarView @JvmOverloads constructor(
         if (state.isComposing) {
             toolbarContainer.visibility = GONE
             candidateScrollView.visibility = VISIBLE
+            expandButton.visibility = if (state.candidates.size > 1) VISIBLE else GONE
+            expandButton.text = if (isCandidateExpanded) "⌃ 收起" else "⌄ 展开"
             clearButton.visibility = VISIBLE
 
             composingPreviewView.visibility = VISIBLE
             composingPreviewView.text = state.composingDisplay.ifEmpty { state.composingRaw }
             composingPreviewView.setTextColor(theme.subLabelTextColor)
 
+            styleToolbarChip(expandButton, highlight = isCandidateExpanded)
             styleToolbarChip(clearButton)
             populateCandidates(state.candidates, showAuxHints)
         } else {
             composingPreviewView.visibility = GONE
             candidateScrollView.visibility = GONE
+            expandButton.visibility = GONE
             clearButton.visibility = GONE
             toolbarContainer.visibility = VISIBLE
 

@@ -13,13 +13,30 @@ object KeyboardLayouts {
     private val row2Letters = listOf('a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l')
     private val row3Letters = listOf('z', 'x', 'c', 'v', 'b', 'n', 'm')
 
+    private val swipeUpCnMap = mapOf(
+        'q' to "1", 'w' to "2", 'e' to "3", 'r' to "4", 't' to "5",
+        'y' to "6", 'u' to "7", 'i' to "8", 'o' to "9", 'p' to "0",
+        'a' to "@", 's' to "#", 'd' to "¥", 'f' to "%", 'g' to "&",
+        'h' to "-", 'j' to "+", 'k' to "（", 'l' to "）",
+        'z' to "！", 'x' to "“", 'c' to "‘", 'v' to "：", 'b' to "；", 'n' to "/", 'm' to "？"
+    )
+
+    private val swipeUpEnMap = mapOf(
+        'q' to "1", 'w' to "2", 'e' to "3", 'r' to "4", 't' to "5",
+        'y' to "6", 'u' to "7", 'i' to "8", 'o' to "9", 'p' to "0",
+        'a' to "@", 's' to "#", 'd' to "$", 'f' to "%", 'g' to "&",
+        'h' to "-", 'j' to "+", 'k' to "(", 'l' to ")",
+        'z' to "!", 'x' to "\"", 'c' to "'", 'v' to ":", 'b' to ";", 'n' to "/", 'm' to "?"
+    )
+
     fun buildRows(
         state: ImeSessionState,
         scheme: ShuangpinScheme,
-        showShuangpinHints: Boolean
+        showShuangpinHints: Boolean,
+        enableSwipeUpSymbols: Boolean = true
     ): List<KeyboardRow> {
         return when (state.keyboardMode) {
-            KeyboardMode.QWERTY -> buildQwertyRows(state, scheme, showShuangpinHints)
+            KeyboardMode.QWERTY -> buildQwertyRows(state, scheme, showShuangpinHints, enableSwipeUpSymbols)
             KeyboardMode.NUMBER -> buildNumberRows(state)
             KeyboardMode.SYMBOL -> buildSymbolRows(state)
         }
@@ -28,18 +45,22 @@ object KeyboardLayouts {
     private fun buildQwertyRows(
         state: ImeSessionState,
         scheme: ShuangpinScheme,
-        showShuangpinHints: Boolean
+        showShuangpinHints: Boolean,
+        enableSwipeUpSymbols: Boolean
     ): List<KeyboardRow> {
         val isChinese = state.effectiveLanguage == InputLanguage.CHINESE
         val uppercase = !isChinese && state.isShiftActive
         val showHints = isChinese && showShuangpinHints
+        val swipeMap = if (isChinese) swipeUpCnMap else swipeUpEnMap
 
         fun letterKey(ch: Char): KeySpec {
             val label = if (uppercase) ch.uppercaseChar().toString() else ch.toString()
             val hint = if (showHints) scheme.keyHints[ch.toString()] else null
+            val swipeUp = if (enableSwipeUpSymbols) swipeMap[ch] else null
             return KeySpec(
                 label = label,
                 subLabel = hint,
+                swipeUpText = swipeUp,
                 weight = 1f,
                 style = KeyStyle.NORMAL,
                 action = KeyAction.Letter(ch)

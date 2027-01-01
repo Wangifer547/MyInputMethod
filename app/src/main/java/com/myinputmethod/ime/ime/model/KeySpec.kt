@@ -24,6 +24,8 @@ enum class KeyStyle {
 data class KeySpec(
     val label: String,
     val subLabel: String? = null,
+    /** Optional symbol/digit emitted when swiping UP on this key (also shown on the key cap). */
+    val swipeUpText: String? = null,
     /**
      * Optional dual-size inline label where [Pair.first] is rendered larger & bold (active language)
      * and [Pair.second] is rendered smaller & muted (inactive language), e.g. "中" to "/英".

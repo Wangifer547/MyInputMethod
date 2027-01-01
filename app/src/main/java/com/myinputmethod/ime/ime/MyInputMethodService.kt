@@ -10,6 +10,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.LinearLayout
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.myinputmethod.ime.core.dict.SymbolPackManager
 import com.myinputmethod.ime.core.engine.DictionaryRepository
 import com.myinputmethod.ime.core.engine.EngineResult
 import com.myinputmethod.ime.core.engine.InputEngine
@@ -28,9 +29,12 @@ import com.myinputmethod.ime.core.voice.VoiceRecognizer
 import com.myinputmethod.ime.core.voice.VoiceState
 import com.myinputmethod.ime.ime.model.KeyAction
 import com.myinputmethod.ime.ime.model.KeyboardLayouts
+import com.myinputmethod.ime.ime.model.SymbolCategory
 import com.myinputmethod.ime.ime.view.CandidateBarView
+import com.myinputmethod.ime.ime.view.CandidateGridView
 import com.myinputmethod.ime.ime.view.KeyboardCanvasView
 import com.myinputmethod.ime.ime.view.NumpadSymbolRailView
+import com.myinputmethod.ime.ime.view.SymbolPanelView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,7 +53,12 @@ import kotlinx.coroutines.withContext
  * - [MoqiShuangpinEngine] supporting exact Moqi Ziranma word-internal single aux + custom Shuangpin live reload.
  * - [SqliteUserDictStore] for automatic user frequency learning and long-press candidate deletion.
  */
-class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, CandidateBarView.Listener {
+class MyInputMethodService :
+    InputMethodService(),
+    KeyboardCanvasView.Listener,
+    CandidateBarView.Listener,
+    CandidateGridView.Listener,
+    SymbolPanelView.Listener {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -63,11 +72,16 @@ class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, 
 
     private var settings: ImeSettings = ImeSettings()
     private var loadedDictVersion: Int = -1
+    private var loadedSymbolPackVersion: Int = -1
+    private var installedExtraSymbolCategories: List<SymbolCategory> = emptyList()
+    private var isCandidateGridExpanded: Boolean = false
     private var navBarBottomInsetPx: Int = 0
     private var bannerClearJob: Job? = null
 
     private var rootContainer: LinearLayout? = null
     private var candidateBarView: CandidateBarView? = null
+    private var candidateGridView: CandidateGridView? = null
+    private var symbolPanelView: SymbolPanelView? = null
     private var keyboardBodyRow: LinearLayout? = null
     private var numpadSymbolRailView: NumpadSymbolRailView? = null
     private var keyboardView: KeyboardCanvasView? = null
@@ -79,12 +93,15 @@ class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, 
         userDictStore = SqliteUserDictStore(applicationContext)
         inputEngine = MoqiShuangpinEngine(dictionaryRepository, userDictStore)
 
-        // Load core bundled dictionary once off the main thread (~28 MB RAM); extras live on disk in SQLite
+        // Load core bundled dictionary & installed symbol packs off the main thread
         loadCoreDictionaryAsync()
+        loadSymbolPacksAsync()
 
         serviceScope.launch {
             preferences.settingsFlow.collectLatest { updated ->
                 val dictChanged = loadedDictVersion >= 0 && updated.dictReloadVersion != loadedDictVersion
+                val symbolPackChanged = loadedSymbolPackVersion >= 0 &&
+                    updated.symbolPackReloadVersion != loadedSymbolPackVersion
                 settings = updated
                 val scheme = updated.resolvedActiveScheme()
                 if (inputEngine.activeScheme != scheme) {
@@ -97,6 +114,12 @@ class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, 
                     showTransientBanner("扩展词库已同步生效")
                 } else if (loadedDictVersion < 0) {
                     loadedDictVersion = updated.dictReloadVersion
+                }
+                if (symbolPackChanged) {
+                    loadedSymbolPackVersion = updated.symbolPackReloadVersion
+                    loadSymbolPacksAsync()
+                } else if (loadedSymbolPackVersion < 0) {
+                    loadedSymbolPackVersion = updated.symbolPackReloadVersion
                 }
                 renderAll()
             }
@@ -131,6 +154,16 @@ class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, 
         val candidateBar = CandidateBarView(this).also {
             it.listener = this
             candidateBarView = it
+        }
+        val candidateGrid = CandidateGridView(this).also {
+            it.listener = this
+            it.visibility = View.GONE
+            candidateGridView = it
+        }
+        val symbolPanel = SymbolPanelView(this).also {
+            it.listener = this
+            it.visibility = View.GONE
+            symbolPanelView = it
         }
         val symbolRail = NumpadSymbolRailView(this).also {
             it.onSymbolClick = { symbol -> onKeyAction(KeyAction.Symbol(symbol)) }
@@ -175,6 +208,20 @@ class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, 
                 )
             )
             addView(
+                candidateGrid,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            addView(
+                symbolPanel,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            addView(
                 bodyRow,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -208,6 +255,7 @@ class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, 
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        isCandidateGridExpanded = false
         inputEngine.reset()
         val inputType = attribute?.inputType ?: 0
         val imeOptions = attribute?.imeOptions ?: 0
@@ -223,7 +271,9 @@ class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, 
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        isCandidateGridExpanded = false
         keyboardView?.cancelActiveTouches()
+        symbolPanelView?.cancelActiveTouches()
         currentInputConnection?.finishComposingText()
         inputEngine.reset()
         stateMachine.clearComposing()
@@ -328,7 +378,8 @@ class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, 
                     val committed = inputEngine.onEnter()
                     applyEngineResult(committed)
                 }
-                stateMachine.toggleLanguage()
+                val updated = stateMachine.toggleLanguage()
+                symbolPanelView?.selectCategoryForLanguage(updated.effectiveLanguage)
                 renderAll()
             }
 
@@ -354,6 +405,7 @@ class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, 
     // --- CandidateBarView.Listener ---
 
     override fun onSelectCandidate(index: Int) {
+        isCandidateGridExpanded = false
         val result = inputEngine.onSelectCandidate(index)
         applyEngineResult(result)
     }
@@ -365,7 +417,14 @@ class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, 
         showTransientBanner("已移除候选词：${target.text}")
     }
 
+    override fun onToggleCandidateExpand() {
+        if (!stateMachine.state.isComposing) return
+        isCandidateGridExpanded = !isCandidateGridExpanded
+        renderAll()
+    }
+
     override fun onClearComposing() {
+        isCandidateGridExpanded = false
         val result = inputEngine.reset()
         applyEngineResult(result)
     }
@@ -389,12 +448,26 @@ class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, 
         requestHideSelf(0)
     }
 
+    // --- SymbolPanelView.Listener ---
+
+    override fun onSymbolSelected(symbol: String) {
+        onKeyAction(KeyAction.Symbol(symbol))
+        serviceScope.launch {
+            preferences.touchCommonSymbolLru(symbol)
+        }
+    }
+
+    override fun onSymbolPanelKeyAction(action: KeyAction) {
+        onKeyAction(action)
+    }
+
     // --- Helpers ---
 
     private fun applyEngineResult(result: EngineResult) {
         val ic = currentInputConnection
         if (result.committedText != null) {
             ic?.commitText(result.committedText, 1)
+            isCandidateGridExpanded = false
             stateMachine.clearComposing()
         } else if (result.composingRaw.isNotEmpty()) {
             ic?.setComposingText(result.composingRaw, 1)
@@ -404,7 +477,11 @@ class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, 
                 candidates = result.candidates
             )
         } else {
+            // CRITICAL FIX (#3): replace composing span with "" BEFORE finishComposingText(),
+            // otherwise Android commits the last residual letter or partial Chinese character!
+            ic?.setComposingText("", 1)
             ic?.finishComposingText()
+            isCandidateGridExpanded = false
             stateMachine.clearComposing()
         }
         renderAll()
@@ -455,16 +532,50 @@ class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, 
         val scheme = inputEngine.activeScheme
         val state = stateMachine.state
 
+        val showAux = settings.showAuxHints && scheme.supportsAux
+        val expandGrid = isCandidateGridExpanded && state.isComposing && state.candidates.isNotEmpty()
+        if (!state.isComposing) isCandidateGridExpanded = false
+        val showSymbolPanel = !expandGrid && state.keyboardMode == KeyboardMode.SYMBOL
+
         rootContainer?.setBackgroundColor(theme.backgroundColor)
         keyboardBodyRow?.setBackgroundColor(theme.backgroundColor)
         candidateBarView?.render(
             state = state,
             schemeName = scheme.shortName,
             theme = theme,
-            showAuxHints = settings.showAuxHints && scheme.supportsAux
+            showAuxHints = showAux,
+            isCandidateExpanded = expandGrid
         )
 
-        val showSymbolRail = state.keyboardMode == KeyboardMode.NUMBER
+        candidateGridView?.let { grid ->
+            grid.visibility = if (expandGrid) View.VISIBLE else View.GONE
+            if (expandGrid) {
+                grid.render(
+                    candidates = state.candidates,
+                    theme = theme,
+                    heightScale = settings.keyboardHeightScale,
+                    showAuxHints = showAux
+                )
+            }
+        }
+
+        symbolPanelView?.let { panel ->
+            panel.visibility = if (showSymbolPanel) View.VISIBLE else View.GONE
+            if (showSymbolPanel) {
+                panel.render(
+                    state = state,
+                    commonSymbolsLru = settings.commonSymbolsLru(),
+                    extraCategories = installedExtraSymbolCategories,
+                    theme = theme,
+                    heightScale = settings.keyboardHeightScale,
+                    hapticEnabled = settings.hapticFeedback
+                )
+            }
+        }
+
+        keyboardBodyRow?.visibility = if (expandGrid || showSymbolPanel) View.GONE else View.VISIBLE
+
+        val showSymbolRail = !expandGrid && !showSymbolPanel && state.keyboardMode == KeyboardMode.NUMBER
         numpadSymbolRailView?.let { rail ->
             rail.visibility = if (showSymbolRail) View.VISIBLE else View.GONE
             if (showSymbolRail) {
@@ -477,16 +588,19 @@ class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, 
             }
         }
 
-        keyboardView?.updateState(
-            rows = KeyboardLayouts.buildRows(
-                state = state,
-                scheme = scheme,
-                showShuangpinHints = settings.showShuangpinHints
-            ),
-            theme = theme,
-            heightScale = settings.keyboardHeightScale,
-            hapticEnabled = settings.hapticFeedback
-        )
+        if (!showSymbolPanel) {
+            keyboardView?.updateState(
+                rows = KeyboardLayouts.buildRows(
+                    state = state,
+                    scheme = scheme,
+                    showShuangpinHints = settings.showShuangpinHints,
+                    enableSwipeUpSymbols = settings.enableSwipeUpSymbols
+                ),
+                theme = theme,
+                heightScale = settings.keyboardHeightScale,
+                hapticEnabled = settings.hapticFeedback
+            )
+        }
         updateBottomSpacer(theme)
     }
 
@@ -526,6 +640,16 @@ class MyInputMethodService : InputMethodService(), KeyboardCanvasView.Listener, 
                 Log.e(TAG, "Failed to load dictionary assets", err)
                 showTransientBanner("词库加载失败：${err.javaClass.simpleName}")
             }
+        }
+    }
+
+    private fun loadSymbolPacksAsync() {
+        serviceScope.launch {
+            val loaded = runCatching {
+                SymbolPackManager.loadInstalledCategories(applicationContext)
+            }.getOrElse { emptyList() }
+            installedExtraSymbolCategories = loaded
+            renderAll()
         }
     }
 

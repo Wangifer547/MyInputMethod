@@ -138,6 +138,32 @@ class MoqiShuangpinEngineTest {
         assertTrue("a" in msCodec.decodeSp("oa"))
     }
 
+    @Test
+    fun backspacingPreeditAndPartialPrefixToEmptyNeverCommitsResidue() {
+        val engine = MoqiShuangpinEngine(repo, InMemoryUserDictStore(), BuiltinShuangpinSchemes.MOQI_ZIRANMA)
+
+        // Case 1: Type 1 letter and backspace -> must produce empty composingRaw & null committedText
+        engine.onKey('x')
+        val afterDel1 = engine.onBackspace()
+        assertEquals("", afterDel1.composingRaw)
+        assertEquals(null, afterDel1.committedText)
+
+        // Case 2: Type 4 chars (xyfu), select single char prefix '形', then backspace all remaining + prefix
+        val res = type(engine, "xyfu")
+        val singleIdx = res.candidates.indexOfFirst { it.text == "形" && it.consumedChars == 2 }
+        assertTrue("Expected partial single char 形 in candidates", singleIdx >= 0)
+        val afterPartial = engine.onSelectCandidate(singleIdx)
+        assertEquals(null, afterPartial.committedText)
+        assertEquals("形fu", afterPartial.composingRaw)
+
+        // Delete 'u', 'f', then '形'
+        engine.onBackspace()
+        engine.onBackspace()
+        val afterAllDeleted = engine.onBackspace()
+        assertEquals("", afterAllDeleted.composingRaw)
+        assertEquals(null, afterAllDeleted.committedText)
+    }
+
     private fun type(engine: InputEngine, keys: String): EngineResult {
         var res = EngineResult()
         for (c in keys) {

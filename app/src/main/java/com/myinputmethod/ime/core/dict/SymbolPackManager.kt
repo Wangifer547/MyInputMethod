@@ -1,0 +1,228 @@
+package com.myinputmethod.ime.core.dict
+
+import android.content.Context
+import com.myinputmethod.ime.ime.model.SymbolCategory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+enum class SymbolPackGroup(val title: String) {
+    LANGUAGES("外语字符扩展包"),
+    EMOJI_EXT("Emoji 分类扩展包")
+}
+
+data class SymbolPackInfo(
+    val id: String,
+    val name: String,
+    val description: String,
+    val group: SymbolPackGroup,
+    val remotePath: String,
+    val remoteSizeBytes: Long
+)
+
+data class InstalledSymbolPack(
+    val id: String,
+    val title: String,
+    val itemCount: Int,
+    val sizeBytes: Long
+)
+
+/**
+ * Lightweight, fully async on-demand manager for Symbol & Emoji extension packs.
+ *
+ * Anti-OOM / anti-jank guarantees:
+ * - Each JSON pack is 0.5–1.2 KB on disk (`filesDir/symbol_packs/<id>.json`).
+ * - All network and disk operations strictly run on [Dispatchers.IO].
+ * - Atomic temp-file write prevents corrupt reads during concurrent downloads or uninstalls.
+ */
+object SymbolPackManager {
+
+    private const val REPO_OWNER = "Wangifer547"
+    private const val REPO_NAME = "MyInputMethod"
+    private const val REPO_BRANCH = "main"
+    private const val DIR_NAME = "symbol_packs"
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    val CATALOG: List<SymbolPackInfo> = listOf(
+        SymbolPackInfo(
+            id = "jp_hiragana",
+            name = "日语平假名",
+            description = "全套清音、浊音、半浊音与小假名（あいうえお…）",
+            group = SymbolPackGroup.LANGUAGES,
+            remotePath = "symbol_packs/jp_hiragana.json",
+            remoteSizeBytes = 727L
+        ),
+        SymbolPackInfo(
+            id = "jp_katakana",
+            name = "日语片假名",
+            description = "全套片假名与长音符（アイウエオ…ー・）",
+            group = SymbolPackGroup.LANGUAGES,
+            remotePath = "symbol_packs/jp_katakana.json",
+            remoteSizeBytes = 727L
+        ),
+        SymbolPackInfo(
+            id = "ru_cyrillic",
+            name = "俄语西里尔字母",
+            description = "完整大小写俄语字母（а–я / А–Я）及俄语标点",
+            group = SymbolPackGroup.LANGUAGES,
+            remotePath = "symbol_packs/ru_cyrillic.json",
+            remoteSizeBytes = 564L
+        ),
+        SymbolPackInfo(
+            id = "greek_latin",
+            name = "希腊字母与欧洲拉丁音标",
+            description = "完整希腊字母（α–ω / Α–Ω）与常见带音符拉丁字母",
+            group = SymbolPackGroup.LANGUAGES,
+            remotePath = "symbol_packs/greek_latin.json",
+            remoteSizeBytes = 647L
+        ),
+        SymbolPackInfo(
+            id = "emoji_food",
+            name = "Emoji · 美食与饮品",
+            description = "108 个水果、菜肴、甜点、咖啡奶茶与酒水 Emoji",
+            group = SymbolPackGroup.EMOJI_EXT,
+            remotePath = "symbol_packs/emoji_food.json",
+            remoteSizeBytes = 1026L
+        ),
+        SymbolPackInfo(
+            id = "emoji_animals",
+            name = "Emoji · 动物与自然",
+            description = "120 个宠物、野生动物、海洋生物、花草与天气 Emoji",
+            group = SymbolPackGroup.EMOJI_EXT,
+            remotePath = "symbol_packs/emoji_animals.json",
+            remoteSizeBytes = 1143L
+        ),
+        SymbolPackInfo(
+            id = "emoji_flags",
+            name = "Emoji · 世界国旗与地区旗",
+            description = "66 个常见国家和地区旗帜与国际组织旗帜",
+            group = SymbolPackGroup.EMOJI_EXT,
+            remotePath = "symbol_packs/emoji_flags.json",
+            remoteSizeBytes = 909L
+        ),
+        SymbolPackInfo(
+            id = "emoji_travel",
+            name = "Emoji · 交通、运动与物品",
+            description = "96 个球类运动、乐器、交通工具、建筑与数码物品",
+            group = SymbolPackGroup.EMOJI_EXT,
+            remotePath = "symbol_packs/emoji_travel.json",
+            remoteSizeBytes = 946L
+        )
+    )
+
+    private fun packDir(context: Context): File =
+        File(context.applicationContext.filesDir, DIR_NAME).apply { mkdirs() }
+
+    suspend fun loadInstalledCategories(context: Context): List<SymbolCategory> =
+        withContext(Dispatchers.IO) {
+            val dir = packDir(context)
+            val catalogOrder = CATALOG.mapIndexed { idx, info -> info.id to idx }.toMap()
+            dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
+                .orEmpty()
+                .mapNotNull { file ->
+                    runCatching {
+                        json.decodeFromString<SymbolCategory>(file.readText(Charsets.UTF_8))
+                    }.getOrNull()
+                }
+                .sortedBy { catalogOrder[it.id] ?: Int.MAX_VALUE }
+        }
+
+    suspend fun listInstalledPacks(context: Context): List<InstalledSymbolPack> =
+        withContext(Dispatchers.IO) {
+            val dir = packDir(context)
+            dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
+                .orEmpty()
+                .mapNotNull { file ->
+                    runCatching {
+                        val cat = json.decodeFromString<SymbolCategory>(file.readText(Charsets.UTF_8))
+                        InstalledSymbolPack(
+                            id = cat.id,
+                            title = cat.title,
+                            itemCount = cat.items.size,
+                            sizeBytes = file.length()
+                        )
+                    }.getOrNull()
+                }
+        }
+
+    suspend fun removePack(context: Context, packId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val target = File(packDir(context), "$packId.json")
+            target.exists() && target.delete()
+        }
+
+    suspend fun previewPack(
+        context: Context,
+        pack: SymbolPackInfo,
+        isInstalled: Boolean
+    ): Result<SymbolCategory> = withContext(Dispatchers.IO) {
+        if (isInstalled) {
+            runCatching {
+                val file = File(packDir(context), "${pack.id}.json")
+                json.decodeFromString<SymbolCategory>(file.readText(Charsets.UTF_8))
+            }
+        } else {
+            fetchRemoteJson(pack).mapCatching { raw ->
+                json.decodeFromString<SymbolCategory>(raw)
+            }
+        }
+    }
+
+    suspend fun downloadAndInstallPack(
+        context: Context,
+        pack: SymbolPackInfo
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        fetchRemoteJson(pack).mapCatching { raw ->
+            val parsed = json.decodeFromString<SymbolCategory>(raw)
+            if (parsed.items.isEmpty()) error("符号包内容为空")
+
+            val dir = packDir(context)
+            val tmp = File(dir, "${pack.id}.${System.nanoTime()}.tmp")
+            val finalFile = File(dir, "${pack.id}.json")
+            tmp.writeText(raw, Charsets.UTF_8)
+            if (finalFile.exists()) finalFile.delete()
+            if (!tmp.renameTo(finalFile)) {
+                tmp.copyTo(finalFile, overwrite = true)
+                tmp.delete()
+            }
+            parsed.items.size
+        }
+    }
+
+    private fun fetchRemoteJson(pack: SymbolPackInfo): Result<String> {
+        val rawUrl = "https://raw.githubusercontent.com/$REPO_OWNER/$REPO_NAME/$REPO_BRANCH/${pack.remotePath}"
+        val jsdelivrUrl = "https://cdn.jsdelivr.net/gh/$REPO_OWNER/$REPO_NAME@$REPO_BRANCH/${pack.remotePath}"
+        val ghProxyUrl = "https://ghfast.top/$rawUrl"
+        val urls = listOf(rawUrl, jsdelivrUrl, ghProxyUrl)
+
+        var lastError: Throwable? = null
+        for (urlStr in urls) {
+            try {
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 10_000
+                    readTimeout = 15_000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "MyInputMethod-Android/0.3")
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        lastError = IllegalStateException("HTTP $code")
+                        continue
+                    }
+                    val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    if (text.isNotBlank()) return Result.success(text)
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Throwable) {
+                lastError = e
+            }
+        }
+        return Result.failure(lastError ?: IllegalStateException("下载失败，请检查网络连接"))
+    }
+}

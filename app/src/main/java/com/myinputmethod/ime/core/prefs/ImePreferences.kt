@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.myinputmethod.ime.core.engine.BuiltinShuangpinSchemes
 import com.myinputmethod.ime.core.engine.ShuangpinScheme
 import com.myinputmethod.ime.core.theme.PresetThemes
+import com.myinputmethod.ime.ime.model.SymbolCatalog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
@@ -31,27 +32,47 @@ data class ImeSettings(
     val followSystemDark: Boolean = true,
     val showShuangpinHints: Boolean = true,
     val showAuxHints: Boolean = true,
+    val enableSwipeUpSymbols: Boolean = true,
     val hapticFeedback: Boolean = true,
     val keyboardHeightScale: Float = 1.0f,
     /** Extra bottom lift in dp for HyperOS/MIUI/ColorOS full-screen gesture bar comfort. */
     val bottomPaddingExtraDp: Int = 8,
     /** Incremented whenever an extra dictionary pack is downloaded, imported, or deleted. */
     val dictReloadVersion: Int = 0,
-    /** Space-separated customizable symbols for the scrollable left rail in Number mode. */
-    val numpadCustomSymbols: String = DEFAULT_NUMPAD_SYMBOLS
+    /** Incremented whenever a symbol/emoji extension pack is installed or removed. */
+    val symbolPackReloadVersion: Int = 0,
+    /** JSON-encoded fixed-capacity [MAX_NUMPAD_SLOTS] slot list (or legacy space-separated string). */
+    val numpadCustomSymbols: String = DEFAULT_NUMPAD_SYMBOLS_JSON,
+    /** JSON-encoded LRU list (capacity 48) driving the "常用" tab in the Symbol panel. */
+    val commonSymbolsLruJson: String = ""
 ) {
+    fun commonSymbolsLru(): List<String> {
+        if (commonSymbolsLruJson.isBlank()) return SymbolCatalog.DEFAULT_COMMON_SYMBOLS
+        return runCatching { prefsJson.decodeFromString<List<String>>(commonSymbolsLruJson) }
+            .getOrElse { SymbolCatalog.DEFAULT_COMMON_SYMBOLS }
+            .ifEmpty { SymbolCatalog.DEFAULT_COMMON_SYMBOLS }
+    }
+    /** Fixed-size 16-slot list for the fill-in-the-blank editor (empty string = empty slot). */
+    fun numpadSlots(): List<String> {
+        val parsed = runCatching {
+            prefsJson.decodeFromString<List<String>>(numpadCustomSymbols)
+        }.getOrElse {
+            // Backward compatibility with v0.2.5 space-separated preference string
+            numpadCustomSymbols.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        }
+        return List(MAX_NUMPAD_SLOTS) { idx -> parsed.getOrNull(idx)?.trim().orEmpty() }
+    }
+
+    /** Active non-empty symbols shown in the scrollable numpad left rail. */
     fun numpadSymbolList(): List<String> =
-        numpadCustomSymbols
-            .trim()
-            .split(Regex("\\s+"))
-            .filter { it.isNotEmpty() }
-            .ifEmpty { DEFAULT_NUMPAD_SYMBOL_LIST }
+        numpadSlots().filter { it.isNotEmpty() }.ifEmpty { DEFAULT_NUMPAD_SYMBOL_LIST }
 
     companion object {
+        const val MAX_NUMPAD_SLOTS = 16
         val DEFAULT_NUMPAD_SYMBOL_LIST: List<String> = listOf(
             "+", "-", "*", "/", "=", ":", "%", "@", "#", ",", "_", "~", "(", ")", "¥", "$"
         )
-        val DEFAULT_NUMPAD_SYMBOLS: String = DEFAULT_NUMPAD_SYMBOL_LIST.joinToString(" ")
+        val DEFAULT_NUMPAD_SYMBOLS_JSON: String = prefsJson.encodeToString(DEFAULT_NUMPAD_SYMBOL_LIST)
     }
     fun customSchemeOrDefault(): ShuangpinScheme {
         if (customSchemeJson.isBlank()) return BuiltinShuangpinSchemes.defaultCustomScheme()
@@ -75,11 +96,14 @@ class ImePreferences(private val context: Context) {
         val FOLLOW_SYSTEM_DARK = booleanPreferencesKey("follow_system_dark")
         val SHOW_SHUANGPIN_HINTS = booleanPreferencesKey("show_shuangpin_hints")
         val SHOW_AUX_HINTS = booleanPreferencesKey("show_aux_hints")
+        val ENABLE_SWIPE_UP_SYMBOLS = booleanPreferencesKey("enable_swipe_up_symbols")
         val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback")
         val KEYBOARD_HEIGHT_SCALE = floatPreferencesKey("keyboard_height_scale")
         val BOTTOM_PADDING_EXTRA_DP = intPreferencesKey("bottom_padding_extra_dp")
         val DICT_RELOAD_VERSION = intPreferencesKey("dict_reload_version")
+        val SYMBOL_PACK_RELOAD_VERSION = intPreferencesKey("symbol_pack_reload_version")
         val NUMPAD_CUSTOM_SYMBOLS = stringPreferencesKey("numpad_custom_symbols")
+        val COMMON_SYMBOLS_LRU_JSON = stringPreferencesKey("common_symbols_lru_json")
     }
 
     val settingsFlow: Flow<ImeSettings> = context.imeDataStore.data.map { prefs ->
@@ -90,11 +114,14 @@ class ImePreferences(private val context: Context) {
             followSystemDark = prefs[Keys.FOLLOW_SYSTEM_DARK] ?: true,
             showShuangpinHints = prefs[Keys.SHOW_SHUANGPIN_HINTS] ?: true,
             showAuxHints = prefs[Keys.SHOW_AUX_HINTS] ?: true,
+            enableSwipeUpSymbols = prefs[Keys.ENABLE_SWIPE_UP_SYMBOLS] ?: true,
             hapticFeedback = prefs[Keys.HAPTIC_FEEDBACK] ?: true,
             keyboardHeightScale = prefs[Keys.KEYBOARD_HEIGHT_SCALE] ?: 1.0f,
             bottomPaddingExtraDp = prefs[Keys.BOTTOM_PADDING_EXTRA_DP] ?: 8,
             dictReloadVersion = prefs[Keys.DICT_RELOAD_VERSION] ?: 0,
-            numpadCustomSymbols = prefs[Keys.NUMPAD_CUSTOM_SYMBOLS] ?: ImeSettings.DEFAULT_NUMPAD_SYMBOLS
+            symbolPackReloadVersion = prefs[Keys.SYMBOL_PACK_RELOAD_VERSION] ?: 0,
+            numpadCustomSymbols = prefs[Keys.NUMPAD_CUSTOM_SYMBOLS] ?: ImeSettings.DEFAULT_NUMPAD_SYMBOLS_JSON,
+            commonSymbolsLruJson = prefs[Keys.COMMON_SYMBOLS_LRU_JSON] ?: ""
         )
     }
 
@@ -132,6 +159,10 @@ class ImePreferences(private val context: Context) {
         context.imeDataStore.edit { it[Keys.SHOW_AUX_HINTS] = show }
     }
 
+    suspend fun setEnableSwipeUpSymbols(enabled: Boolean) {
+        context.imeDataStore.edit { it[Keys.ENABLE_SWIPE_UP_SYMBOLS] = enabled }
+    }
+
     suspend fun setHapticFeedback(enabled: Boolean) {
         context.imeDataStore.edit { it[Keys.HAPTIC_FEEDBACK] = enabled }
     }
@@ -151,8 +182,41 @@ class ImePreferences(private val context: Context) {
         }
     }
 
-    suspend fun setNumpadCustomSymbols(symbols: String) {
-        val cleaned = symbols.trim().ifEmpty { ImeSettings.DEFAULT_NUMPAD_SYMBOLS }
-        context.imeDataStore.edit { it[Keys.NUMPAD_CUSTOM_SYMBOLS] = cleaned }
+    suspend fun bumpSymbolPackReloadVersion() {
+        context.imeDataStore.edit {
+            val current = it[Keys.SYMBOL_PACK_RELOAD_VERSION] ?: 0
+            it[Keys.SYMBOL_PACK_RELOAD_VERSION] = current + 1
+        }
+    }
+
+    suspend fun setNumpadSlots(slots: List<String>) {
+        val normalized = List(ImeSettings.MAX_NUMPAD_SLOTS) { idx ->
+            slots.getOrNull(idx)?.trim()?.take(4).orEmpty()
+        }
+        val encoded = prefsJson.encodeToString(normalized)
+        context.imeDataStore.edit { it[Keys.NUMPAD_CUSTOM_SYMBOLS] = encoded }
+    }
+
+    suspend fun resetNumpadSlots() {
+        context.imeDataStore.edit { it[Keys.NUMPAD_CUSTOM_SYMBOLS] = ImeSettings.DEFAULT_NUMPAD_SYMBOLS_JSON }
+    }
+
+    suspend fun touchCommonSymbolLru(symbol: String) {
+        if (symbol.isEmpty()) return
+        context.imeDataStore.edit { prefs ->
+            val raw = prefs[Keys.COMMON_SYMBOLS_LRU_JSON].orEmpty()
+            val prev = if (raw.isBlank()) {
+                SymbolCatalog.DEFAULT_COMMON_SYMBOLS
+            } else {
+                runCatching { prefsJson.decodeFromString<List<String>>(raw) }
+                    .getOrElse { SymbolCatalog.DEFAULT_COMMON_SYMBOLS }
+            }
+            val updated = SymbolCatalog.promoteLru(prev, symbol)
+            prefs[Keys.COMMON_SYMBOLS_LRU_JSON] = prefsJson.encodeToString(updated)
+        }
+    }
+
+    suspend fun resetCommonSymbolsLru() {
+        context.imeDataStore.edit { it[Keys.COMMON_SYMBOLS_LRU_JSON] = "" }
     }
 }
