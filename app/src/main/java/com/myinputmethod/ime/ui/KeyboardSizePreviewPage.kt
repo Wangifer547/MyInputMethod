@@ -172,7 +172,7 @@ fun KeyboardSizePreviewPage(
                     container.setBackgroundColor(activeTheme.backgroundColor)
                     bar.render(
                         state = previewState,
-                        schemeName = "${activeScheme.shortName} · 实时预览",
+                        toolbarActions = settings.toolbarActions(),
                         theme = activeTheme,
                         showAuxHints = false
                     )
@@ -208,12 +208,6 @@ fun KeyboardSizePreviewPage(
 }
 
 private fun resolvePreviewTheme(settings: ImeSettings, uiMode: Int): KeyboardTheme {
-    val selected = PresetThemes.findById(settings.themeId)
-    if (!settings.followSystemDark) return selected
     val systemIsDark = (uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-    return when {
-        systemIsDark && !selected.isDark -> PresetThemes.OBSIDIAN_DARK
-        !systemIsDark && selected.isDark -> PresetThemes.MOQI_CELADON
-        else -> selected
-    }
+    return settings.resolveEffectiveTheme(systemIsDark)
 }

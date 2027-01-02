@@ -17,17 +17,16 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.myinputmethod.ime.core.engine.CandidateItem
-import com.myinputmethod.ime.core.state.EditorMode
 import com.myinputmethod.ime.core.state.ImeSessionState
-import com.myinputmethod.ime.core.state.InputLanguage
 import com.myinputmethod.ime.core.theme.KeyboardTheme
 import com.myinputmethod.ime.core.theme.PresetThemes
+import com.myinputmethod.ime.ime.model.ToolbarAction
 
 /**
  * Dual-purpose top bar above the keyboard:
- * - Idle mode: quick toolbar (active scheme badge, built-in voice button, quick skin switch, dismiss keyboard).
- * - Composing mode: Shuangpin/aux composing preview + horizontal scrollable candidate chips
- *   (tap to commit/partial-commit, long-press to demote/remove candidate, optional aux hint badge).
+ * - Idle mode: `[☰ 菜单]` + up to 4 user-customizable shortcut buttons + `[⌄ 收起]`.
+ *   (Temporarily displays status banners cleanly in the middle slot when triggered.)
+ * - Composing mode: Preedit preview + scrollable candidate chips + `[⌄ 展开]` + `[✕]`.
  */
 class CandidateBarView @JvmOverloads constructor(
     context: Context,
@@ -39,8 +38,8 @@ class CandidateBarView @JvmOverloads constructor(
         fun onDeleteCandidate(index: Int)
         fun onToggleCandidateExpand()
         fun onClearComposing()
-        fun onVoiceClicked()
-        fun onCycleThemeClicked()
+        fun onToggleMenuClicked()
+        fun onToolbarActionClicked(action: ToolbarAction)
         fun onHideKeyboardClicked()
     }
 
@@ -50,17 +49,22 @@ class CandidateBarView @JvmOverloads constructor(
 
     private val composingPreviewView: TextView
     private val bottomRow: LinearLayout
+
+    // Idle toolbar views
     private val toolbarContainer: LinearLayout
-    private val statusLabel: TextView
-    private val voiceButton: TextView
-    private val themeButton: TextView
+    private val menuButton: TextView
+    private val toolbarActionsRow: LinearLayout
+    private val bannerLabel: TextView
     private val hideButton: TextView
 
+    // Composing views
     private val candidateScrollView: HorizontalScrollView
     private val candidateContainer: LinearLayout
     private val expandButton: TextView
     private val clearButton: TextView
     private val dividerView: View
+
+    private var lastToolbarSig: String = ""
 
     init {
         orientation = VERTICAL
@@ -81,31 +85,45 @@ class CandidateBarView @JvmOverloads constructor(
         bottomRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(42)
-            setPadding(dp(8), dp(2), dp(8), dp(2))
+            minimumHeight = dp(44)
+            setPadding(dp(6), dp(3), dp(6), dp(3))
         }
 
-        // Idle toolbar
+        // Idle toolbar: [Menu] [Custom Action Slots / Banner] [Hide]
         toolbarContainer = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        statusLabel = TextView(context).apply {
-            textSize = 13f
+        menuButton = createToolbarChip("☰") { listener?.onToggleMenuClicked() }.apply {
+            textSize = 16f
+            minWidth = dp(38)
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = dp(4)
+            }
+        }
+        toolbarActionsRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        bannerLabel = TextView(context).apply {
+            textSize = 12.5f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(6), dp(4), dp(8), dp(4))
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            visibility = GONE
         }
-        voiceButton = createToolbarChip("语音") { listener?.onVoiceClicked() }
-        themeButton = createToolbarChip("换肤") { listener?.onCycleThemeClicked() }
-        hideButton = createToolbarChip("收起") { listener?.onHideKeyboardClicked() }
+        hideButton = createToolbarChip("⌄") { listener?.onHideKeyboardClicked() }.apply {
+            textSize = 17f
+            minWidth = dp(36)
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(4)
+            }
+        }
 
-        toolbarContainer.addView(
-            statusLabel,
-            LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-        )
-        toolbarContainer.addView(voiceButton)
-        toolbarContainer.addView(themeButton)
+        toolbarContainer.addView(menuButton)
+        toolbarContainer.addView(toolbarActionsRow, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        toolbarContainer.addView(bannerLabel, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         toolbarContainer.addView(hideButton)
 
         // Composing candidate strip
@@ -122,7 +140,7 @@ class CandidateBarView @JvmOverloads constructor(
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
         )
 
-        expandButton = createToolbarChip("⌄") { listener?.onToggleCandidateExpand() }.apply {
+        expandButton = createToolbarChip("⌄ 展开") { listener?.onToggleCandidateExpand() }.apply {
             visibility = GONE
         }
         clearButton = createToolbarChip("✕") { listener?.onClearComposing() }.apply {
@@ -148,10 +166,11 @@ class CandidateBarView @JvmOverloads constructor(
 
     fun render(
         state: ImeSessionState,
-        schemeName: String,
+        toolbarActions: List<ToolbarAction>,
         theme: KeyboardTheme,
         showAuxHints: Boolean,
-        isCandidateExpanded: Boolean = false
+        isCandidateExpanded: Boolean = false,
+        isMenuExpanded: Boolean = false
     ) {
         this.theme = theme
         setBackgroundColor(theme.candidateBarColor)
@@ -178,28 +197,49 @@ class CandidateBarView @JvmOverloads constructor(
             clearButton.visibility = GONE
             toolbarContainer.visibility = VISIBLE
 
-            statusLabel.text = state.statusBanner ?: buildIdleStatusLabel(state, schemeName)
-            statusLabel.setTextColor(
-                if (state.statusBanner != null) theme.candidateHighlightColor else theme.subLabelTextColor
-            )
-            styleToolbarChip(voiceButton, highlight = true)
-            styleToolbarChip(themeButton)
+            menuButton.text = if (isMenuExpanded) "✕" else "☰"
+            styleToolbarChip(menuButton, highlight = isMenuExpanded)
             styleToolbarChip(hideButton)
+
+            if (state.statusBanner != null) {
+                toolbarActionsRow.visibility = GONE
+                bannerLabel.visibility = VISIBLE
+                bannerLabel.text = state.statusBanner
+                bannerLabel.setTextColor(theme.candidateHighlightColor)
+            } else {
+                bannerLabel.visibility = GONE
+                toolbarActionsRow.visibility = VISIBLE
+                rebuildToolbarActions(toolbarActions)
+            }
         }
     }
 
-    private fun buildIdleStatusLabel(state: ImeSessionState, schemeName: String): String {
-        return when (state.editorMode) {
-            EditorMode.FORCED_ASCII_PASSWORD -> "密码安全模式 · 英文"
-            EditorMode.FORCED_ASCII_URI_EMAIL -> "网址/邮箱模式 · 英文"
-            EditorMode.FORCED_NUMERIC -> "数字模式"
-            EditorMode.NORMAL -> {
-                if (state.effectiveLanguage == InputLanguage.CHINESE) {
-                    schemeName
-                } else {
-                    "English · 英文直出"
-                }
+    private fun rebuildToolbarActions(actions: List<ToolbarAction>) {
+        val sig = "${theme.id}|${actions.joinToString(",") { it.id }}"
+        if (sig == lastToolbarSig) return
+        lastToolbarSig = sig
+
+        toolbarActionsRow.removeAllViews()
+        actions.forEachIndexed { idx, action ->
+            val chip = TextView(context).apply {
+                text = "${action.icon} ${action.shortLabel}"
+                textSize = 12.5f
+                maxLines = 1
+                gravity = Gravity.CENTER
+                setPadding(dp(4), dp(6), dp(4), dp(6))
+                setOnClickListener { listener?.onToolbarActionClicked(action) }
             }
+            val bg = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(theme.functionKeyColor)
+            }
+            chip.background = bg
+            chip.setTextColor(theme.primaryTextColor)
+
+            val lp = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                if (idx > 0) marginStart = dp(4)
+            }
+            toolbarActionsRow.addView(chip, lp)
         }
     }
 
@@ -248,9 +288,9 @@ class CandidateBarView @JvmOverloads constructor(
             text = label
             textSize = 12.5f
             gravity = Gravity.CENTER
-            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setPadding(dp(9), dp(5), dp(9), dp(5))
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginStart = dp(6)
+                marginStart = dp(5)
             }
             setOnClickListener { onClick() }
         }
@@ -258,7 +298,7 @@ class CandidateBarView @JvmOverloads constructor(
 
     private fun styleToolbarChip(view: TextView, highlight: Boolean = false) {
         val bg = GradientDrawable().apply {
-            cornerRadius = dp(12).toFloat()
+            cornerRadius = dp(10).toFloat()
             setColor(if (highlight) theme.accentKeyColor else theme.functionKeyColor)
         }
         view.background = bg

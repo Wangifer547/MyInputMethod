@@ -1,5 +1,6 @@
 package com.myinputmethod.ime.ime
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.util.Log
@@ -29,12 +30,16 @@ import com.myinputmethod.ime.core.voice.VoiceRecognizer
 import com.myinputmethod.ime.core.voice.VoiceState
 import com.myinputmethod.ime.ime.model.KeyAction
 import com.myinputmethod.ime.ime.model.KeyboardLayouts
+import com.myinputmethod.ime.ime.model.SymbolCatalog
 import com.myinputmethod.ime.ime.model.SymbolCategory
+import com.myinputmethod.ime.ime.model.ToolbarAction
 import com.myinputmethod.ime.ime.view.CandidateBarView
 import com.myinputmethod.ime.ime.view.CandidateGridView
 import com.myinputmethod.ime.ime.view.KeyboardCanvasView
+import com.myinputmethod.ime.ime.view.KeyboardMenuView
 import com.myinputmethod.ime.ime.view.NumpadSymbolRailView
 import com.myinputmethod.ime.ime.view.SymbolPanelView
+import com.myinputmethod.ime.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -58,7 +63,8 @@ class MyInputMethodService :
     KeyboardCanvasView.Listener,
     CandidateBarView.Listener,
     CandidateGridView.Listener,
-    SymbolPanelView.Listener {
+    SymbolPanelView.Listener,
+    KeyboardMenuView.Listener {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -75,6 +81,7 @@ class MyInputMethodService :
     private var loadedSymbolPackVersion: Int = -1
     private var installedExtraSymbolCategories: List<SymbolCategory> = emptyList()
     private var isCandidateGridExpanded: Boolean = false
+    private var isMenuExpanded: Boolean = false
     // Fallback pairing toggle if an app refuses getTextBeforeCursor()
     private var fallbackDoubleQuoteOpen: Boolean = false
     private var fallbackSingleQuoteOpen: Boolean = false
@@ -84,6 +91,7 @@ class MyInputMethodService :
     private var rootContainer: LinearLayout? = null
     private var candidateBarView: CandidateBarView? = null
     private var candidateGridView: CandidateGridView? = null
+    private var menuView: KeyboardMenuView? = null
     private var symbolPanelView: SymbolPanelView? = null
     private var keyboardBodyRow: LinearLayout? = null
     private var numpadSymbolRailView: NumpadSymbolRailView? = null
@@ -163,6 +171,11 @@ class MyInputMethodService :
             it.visibility = View.GONE
             candidateGridView = it
         }
+        val menu = KeyboardMenuView(this).also {
+            it.listener = this
+            it.visibility = View.GONE
+            menuView = it
+        }
         val symbolPanel = SymbolPanelView(this).also {
             it.listener = this
             it.visibility = View.GONE
@@ -218,6 +231,13 @@ class MyInputMethodService :
                 )
             )
             addView(
+                menu,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+            addView(
                 symbolPanel,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -249,9 +269,27 @@ class MyInputMethodService :
             }
             insets
         }
+        // CRITICAL FIX (#1): proactively request & read WindowInsets immediately on attach so the
+        // very first keyboard popup after an app update never loses its bottom gesture lift!
+        container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                syncNavBarInsetFromWindow()
+                ViewCompat.requestApplyInsets(v)
+                v.post { syncNavBarInsetFromWindow() }
+            }
 
+            override fun onViewDetachedFromWindow(v: View) = Unit
+        })
+
+        syncNavBarInsetFromWindow()
         renderAll()
         return container
+    }
+
+    override fun onWindowShown() {
+        super.onWindowShown()
+        syncNavBarInsetFromWindow()
+        rootContainer?.let { ViewCompat.requestApplyInsets(it) }
     }
 
     override fun onEvaluateFullscreenMode(): Boolean = false
@@ -259,6 +297,8 @@ class MyInputMethodService :
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         isCandidateGridExpanded = false
+        isMenuExpanded = false
+        menuView?.resetToMainGrid()
         inputEngine.reset()
         val inputType = attribute?.inputType ?: 0
         val imeOptions = attribute?.imeOptions ?: 0
@@ -269,12 +309,19 @@ class MyInputMethodService :
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         keyboardView?.cancelActiveTouches()
+        syncNavBarInsetFromWindow()
+        rootContainer?.let { v ->
+            ViewCompat.requestApplyInsets(v)
+            v.post { syncNavBarInsetFromWindow() }
+        }
         renderAll()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
         isCandidateGridExpanded = false
+        isMenuExpanded = false
+        menuView?.resetToMainGrid()
         keyboardView?.cancelActiveTouches()
         symbolPanelView?.cancelActiveTouches()
         currentInputConnection?.finishComposingText()
@@ -439,23 +486,165 @@ class MyInputMethodService :
         applyEngineResult(result)
     }
 
-    override fun onVoiceClicked() {
-        voiceRecognizer.startListening()
+    override fun onToggleMenuClicked() {
+        isCandidateGridExpanded = false
+        isMenuExpanded = !isMenuExpanded
+        if (!isMenuExpanded) {
+            menuView?.resetToMainGrid()
+        }
+        renderAll()
     }
 
-    override fun onCycleThemeClicked() {
-        val themes = PresetThemes.ALL
-        val currentIdx = themes.indexOfFirst { it.id == settings.themeId }.coerceAtLeast(0)
-        val nextTheme = themes[(currentIdx + 1) % themes.size]
-        serviceScope.launch {
-            preferences.setFollowSystemDark(false)
-            preferences.setThemeId(nextTheme.id)
-        }
-        showTransientBanner("已切换皮肤：${nextTheme.name}")
+    override fun onToolbarActionClicked(action: ToolbarAction) {
+        executeToolbarAction(action)
     }
 
     override fun onHideKeyboardClicked() {
         requestHideSelf(0)
+    }
+
+    // --- KeyboardMenuView.Listener ---
+
+    override fun onMenuAction(action: ToolbarAction) {
+        executeToolbarAction(action)
+    }
+
+    override fun onQuickSelectScheme(schemeId: String) {
+        isMenuExpanded = false
+        menuView?.resetToMainGrid()
+        serviceScope.launch {
+            preferences.setSchemeId(schemeId)
+        }
+        val scheme = com.myinputmethod.ime.core.engine.BuiltinShuangpinSchemes.resolve(
+            schemeId,
+            settings.customSchemeOrDefault()
+        )
+        showTransientBanner("已切换双拼方案：${scheme.shortName}")
+    }
+
+    override fun onCloseMenu() {
+        isMenuExpanded = false
+        menuView?.resetToMainGrid()
+        renderAll()
+    }
+
+    private fun executeToolbarAction(action: ToolbarAction) {
+        if (!action.isImplemented) {
+            if (action == ToolbarAction.VOICE) {
+                voiceRecognizer.startListening()
+            } else {
+                showTransientBanner(action.plannedHint ?: "${action.label} · 敬请期待")
+            }
+            return
+        }
+
+        when (action) {
+            ToolbarAction.EMOJI -> {
+                isMenuExpanded = false
+                menuView?.resetToMainGrid()
+                symbolPanelView?.openCategory(SymbolCatalog.EMOJI_ID)
+                stateMachine.switchKeyboardMode(KeyboardMode.SYMBOL)
+                renderAll()
+            }
+
+            ToolbarAction.SYMBOLS -> {
+                isMenuExpanded = false
+                menuView?.resetToMainGrid()
+                symbolPanelView?.openCategory(SymbolCatalog.COMMON_ID)
+                stateMachine.switchKeyboardMode(KeyboardMode.SYMBOL)
+                renderAll()
+            }
+
+            ToolbarAction.SCHEME_SWITCH -> {
+                isMenuExpanded = true
+                menuView?.openSchemePicker()
+                renderAll()
+            }
+
+            ToolbarAction.CYCLE_THEME -> {
+                cycleActiveThemeRespectingFollowSystem()
+            }
+
+            ToolbarAction.TOGGLE_DARK_FOLLOW -> {
+                val next = !settings.followSystemDark
+                serviceScope.launch { preferences.setFollowSystemDark(next) }
+                showTransientBanner(if (next) "已开启深浅色跟随系统" else "已关闭深浅色跟随系统")
+            }
+
+            ToolbarAction.KEYBOARD_SIZE -> {
+                openSettingsPage(MainActivity.ROUTE_KEYBOARD_SIZE)
+            }
+
+            ToolbarAction.TOGGLE_HAPTIC -> {
+                val next = !settings.hapticFeedback
+                serviceScope.launch { preferences.setHapticFeedback(next) }
+                showTransientBanner(if (next) "按键震动：已开启" else "按键震动：已关闭")
+            }
+
+            ToolbarAction.TOGGLE_SWIPE_UP -> {
+                val next = !settings.enableSwipeUpSymbols
+                serviceScope.launch { preferences.setEnableSwipeUpSymbols(next) }
+                showTransientBanner(if (next) "上滑数字/符号：已开启" else "上滑数字/符号：已关闭")
+            }
+
+            ToolbarAction.TOGGLE_SP_HINTS -> {
+                val next = !settings.showShuangpinHints
+                serviceScope.launch { preferences.setShowShuangpinHints(next) }
+                showTransientBanner(if (next) "键面双拼提示：已开启" else "键面双拼提示：已关闭")
+            }
+
+            ToolbarAction.DICT_MANAGER -> {
+                openSettingsPage(MainActivity.ROUTE_DICT_MANAGER)
+            }
+
+            ToolbarAction.CUSTOMIZE_TOOLBAR -> {
+                openSettingsPage(MainActivity.ROUTE_TOOLBAR_CUSTOMIZE)
+            }
+
+            ToolbarAction.MORE_SETTINGS -> {
+                openSettingsPage(MainActivity.ROUTE_HOME)
+            }
+
+            else -> Unit
+        }
+    }
+
+    private fun cycleActiveThemeRespectingFollowSystem() {
+        val systemIsDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+        if (settings.followSystemDark) {
+            if (systemIsDark) {
+                val darks = PresetThemes.DARK_THEMES
+                val idx = darks.indexOfFirst { it.id == settings.darkThemeId }.coerceAtLeast(0)
+                val next = darks[(idx + 1) % darks.size]
+                serviceScope.launch { preferences.setDarkThemeId(next.id) }
+                showTransientBanner("深色皮肤已切换：${next.name}（跟随系统保持开启）")
+            } else {
+                val lights = PresetThemes.LIGHT_THEMES
+                val idx = lights.indexOfFirst { it.id == settings.lightThemeId }.coerceAtLeast(0)
+                val next = lights[(idx + 1) % lights.size]
+                serviceScope.launch { preferences.setLightThemeId(next.id) }
+                showTransientBanner("浅色皮肤已切换：${next.name}（跟随系统保持开启）")
+            }
+        } else {
+            val all = PresetThemes.ALL
+            val idx = all.indexOfFirst { it.id == settings.themeId }.coerceAtLeast(0)
+            val next = all[(idx + 1) % all.size]
+            serviceScope.launch { preferences.setThemeId(next.id) }
+            showTransientBanner("已切换皮肤：${next.name}")
+        }
+    }
+
+    private fun openSettingsPage(routeKey: String) {
+        isMenuExpanded = false
+        menuView?.resetToMainGrid()
+        requestHideSelf(0)
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(MainActivity.EXTRA_START_ROUTE, routeKey)
+        }
+        runCatching { startActivity(intent) }
     }
 
     // --- SymbolPanelView.Listener ---
@@ -563,17 +752,23 @@ class MyInputMethodService :
     }
 
     private fun resolveActiveTheme(): KeyboardTheme {
-        val selected = PresetThemes.findById(settings.themeId)
-        if (!settings.followSystemDark) return selected
-
         val nightMask = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         val systemIsDark = nightMask == Configuration.UI_MODE_NIGHT_YES
-        return if (systemIsDark && !selected.isDark) {
-            PresetThemes.OBSIDIAN_DARK
-        } else if (!systemIsDark && selected.isDark) {
-            PresetThemes.MOQI_CELADON
-        } else {
-            selected
+        return settings.resolveEffectiveTheme(systemIsDark)
+    }
+
+    private fun syncNavBarInsetFromWindow() {
+        val container = rootContainer
+        val fromContainer = container?.let { ViewCompat.getRootWindowInsets(it) }
+            ?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+        val fromDecor = window?.window?.decorView?.rootWindowInsets?.let { raw ->
+            WindowInsetsCompat.toWindowInsetsCompat(raw)
+                .getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+        } ?: 0
+        val resolved = maxOf(fromContainer, fromDecor)
+        if (resolved > 0 && navBarBottomInsetPx != resolved) {
+            navBarBottomInsetPx = resolved
+            updateBottomSpacer()
         }
     }
 
@@ -585,16 +780,19 @@ class MyInputMethodService :
         val showAux = settings.showAuxHints && scheme.supportsAux
         val expandGrid = isCandidateGridExpanded && state.isComposing && state.candidates.isNotEmpty()
         if (!state.isComposing) isCandidateGridExpanded = false
-        val showSymbolPanel = !expandGrid && state.keyboardMode == KeyboardMode.SYMBOL
+        if (state.isComposing) isMenuExpanded = false
+        val showMenu = !expandGrid && isMenuExpanded
+        val showSymbolPanel = !expandGrid && !showMenu && state.keyboardMode == KeyboardMode.SYMBOL
 
         rootContainer?.setBackgroundColor(theme.backgroundColor)
         keyboardBodyRow?.setBackgroundColor(theme.backgroundColor)
         candidateBarView?.render(
             state = state,
-            schemeName = scheme.shortName,
+            toolbarActions = settings.toolbarActions(),
             theme = theme,
             showAuxHints = showAux,
-            isCandidateExpanded = expandGrid
+            isCandidateExpanded = expandGrid,
+            isMenuExpanded = showMenu
         )
 
         candidateGridView?.let { grid ->
@@ -605,6 +803,18 @@ class MyInputMethodService :
                     theme = theme,
                     heightScale = settings.keyboardHeightScale,
                     showAuxHints = showAux
+                )
+            }
+        }
+
+        menuView?.let { menu ->
+            menu.visibility = if (showMenu) View.VISIBLE else View.GONE
+            if (showMenu) {
+                menu.render(
+                    settings = settings,
+                    theme = theme,
+                    heightScale = settings.keyboardHeightScale,
+                    hapticEnabled = settings.hapticFeedback
                 )
             }
         }
@@ -623,9 +833,9 @@ class MyInputMethodService :
             }
         }
 
-        keyboardBodyRow?.visibility = if (expandGrid || showSymbolPanel) View.GONE else View.VISIBLE
+        keyboardBodyRow?.visibility = if (expandGrid || showMenu || showSymbolPanel) View.GONE else View.VISIBLE
 
-        val showSymbolRail = !expandGrid && !showSymbolPanel && state.keyboardMode == KeyboardMode.NUMBER
+        val showSymbolRail = !expandGrid && !showMenu && !showSymbolPanel && state.keyboardMode == KeyboardMode.NUMBER
         numpadSymbolRailView?.let { rail ->
             rail.visibility = if (showSymbolRail) View.VISIBLE else View.GONE
             if (showSymbolRail) {
@@ -638,7 +848,7 @@ class MyInputMethodService :
             }
         }
 
-        if (!showSymbolPanel) {
+        if (!showSymbolPanel && !showMenu) {
             keyboardView?.updateState(
                 rows = KeyboardLayouts.buildRows(
                     state = state,
@@ -657,7 +867,8 @@ class MyInputMethodService :
     private fun updateBottomSpacer(theme: KeyboardTheme = resolveActiveTheme()) {
         val spacer = bottomSpacer ?: return
         val totalHeight = navBarBottomInsetPx + dpToPx(settings.bottomPaddingExtraDp)
-        if (spacer.layoutParams.height != totalHeight) {
+        if (spacer.layoutParams.height != totalHeight || spacer.minimumHeight != totalHeight) {
+            spacer.minimumHeight = totalHeight
             spacer.layoutParams = spacer.layoutParams.apply { height = totalHeight }
             spacer.requestLayout()
         }

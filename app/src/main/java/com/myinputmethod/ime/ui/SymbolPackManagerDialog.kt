@@ -1,5 +1,8 @@
 package com.myinputmethod.ime.ui
 
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -76,6 +79,7 @@ fun SymbolPackManagerDialog(
     var installedPacks by remember { mutableStateOf<List<InstalledSymbolPack>>(emptyList()) }
     var downloadingIds by remember { mutableStateOf(setOf<String>()) }
     var removingIds by remember { mutableStateOf(setOf<String>()) }
+    var isImportingLocal by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
     var previewTitle by remember { mutableStateOf<String?>(null) }
@@ -133,7 +137,41 @@ fun SymbolPackManagerDialog(
         }
     }
 
+    fun openPreviewById(packId: String, title: String) {
+        previewTitle = title
+        previewLoading = true
+        previewCategory = null
+        previewError = null
+        scope.launch {
+            val res = SymbolPackManager.previewInstalledById(context, packId)
+            res.onSuccess { previewCategory = it }
+                .onFailure { previewError = it.message ?: it.javaClass.simpleName }
+            previewLoading = false
+        }
+    }
+
+    val localImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            isImportingLocal = true
+            statusMessage = "正在导入本地符号包…"
+            val displayName = querySymbolDisplayName(context, uri) ?: "custom_symbols.txt"
+            val res = SymbolPackManager.importLocalSymbolPack(context, uri, displayName)
+            res.onSuccess { (title, count) ->
+                preferences.bumpSymbolPackReloadVersion()
+                refreshInstalled()
+                statusMessage = "导入成功：「$title」（共 $count 个符号，已加入符号键盘分类栏）"
+            }.onFailure { err ->
+                statusMessage = "导入失败：${err.message ?: err.javaClass.simpleName}"
+            }
+            isImportingLocal = false
+        }
+    }
+
     val installedById = remember(installedPacks) { installedPacks.associateBy { it.id } }
+    val customImports = remember(installedPacks) { installedPacks.filter { it.isCustomImport } }
     val groupedCatalog = remember {
         SymbolPackGroup.entries.map { group ->
             group to SymbolPackManager.CATALOG.filter { it.group == group }
@@ -213,6 +251,86 @@ fun SymbolPackManagerDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color(0xFF144542)
                                 )
+                            }
+                        }
+                    }
+
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White)
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text("导入本地符号 / 颜文字包", fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "支持导入标准 JSON 或纯文本 TXT（用空格或换行分隔符号/颜文字即可）。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = { localImportLauncher.launch(arrayOf("*/*")) },
+                                    enabled = !isImportingLocal,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    if (isImportingLocal) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("导入中…")
+                                    } else {
+                                        Text("选择本地 .json / .txt 符号文件")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (customImports.isNotEmpty()) {
+                        item {
+                            Text(
+                                "已导入的本地符号包（点击预览）",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                        items(customImports, key = { it.id }) { pack ->
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { openPreviewById(pack.id, pack.title) },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color.White)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(pack.title, fontWeight = FontWeight.Medium)
+                                        Text(
+                                            "本地导入 · ${pack.itemCount} 个符号（${DictPackManager.formatBytes(pack.sizeBytes)}）· 点击预览",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            scope.launch {
+                                                SymbolPackManager.removePack(context, pack.id)
+                                                preferences.bumpSymbolPackReloadVersion()
+                                                refreshInstalled()
+                                                statusMessage = "已卸载本地符号包「${pack.title}」"
+                                            }
+                                        }
+                                    ) {
+                                        Text("卸载", color = Color(0xFFDC2626))
+                                    }
+                                }
                             }
                         }
                     }
@@ -422,4 +540,13 @@ private fun SymbolPackPreviewDialog(
             TextButton(onClick = onDismiss) { Text("关闭") }
         }
     )
+}
+
+private fun querySymbolDisplayName(context: android.content.Context, uri: android.net.Uri): String? {
+    return runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+    }.getOrNull()
 }

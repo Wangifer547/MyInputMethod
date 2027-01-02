@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -94,6 +95,7 @@ private enum class SettingsRoute(val title: String) {
     SHUANGPIN_SCHEMES("双拼方案"),
     KEYBOARD("键盘设置"),
     KEYBOARD_SIZE("尺寸与全面屏适配"),
+    TOOLBAR_CUSTOMIZE("定制顶部工具栏"),
     NUMPAD_SLOTS("数字键盘符号栏"),
     APPEARANCE("外观与皮肤"),
     VOICE("语音设置"),
@@ -102,9 +104,12 @@ private enum class SettingsRoute(val title: String) {
 }
 
 class MainActivity : ComponentActivity() {
+    private val pendingRouteState = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        pendingRouteState.value = intent?.getStringExtra(EXTRA_START_ROUTE)
         val prefs = ImePreferences(applicationContext)
         setContent {
             MaterialTheme(
@@ -115,15 +120,37 @@ class MainActivity : ComponentActivity() {
                     surface = Color(0xFFF3F6F5)
                 )
             ) {
-                SettingsApp(preferences = prefs)
+                SettingsApp(
+                    preferences = prefs,
+                    pendingRouteKey = pendingRouteState.value,
+                    onConsumePendingRoute = { pendingRouteState.value = null }
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingRouteState.value = intent.getStringExtra(EXTRA_START_ROUTE)
+    }
+
+    companion object {
+        const val EXTRA_START_ROUTE = "start_route"
+        const val ROUTE_HOME = "home"
+        const val ROUTE_KEYBOARD_SIZE = "keyboard_size"
+        const val ROUTE_TOOLBAR_CUSTOMIZE = "toolbar_customize"
+        const val ROUTE_DICT_MANAGER = "dict_manager"
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsApp(preferences: ImePreferences) {
+private fun SettingsApp(
+    preferences: ImePreferences,
+    pendingRouteKey: String?,
+    onConsumePendingRoute: () -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -162,6 +189,34 @@ private fun SettingsApp(preferences: ImePreferences) {
         }
     }
 
+    androidx.compose.runtime.LaunchedEffect(pendingRouteKey) {
+        when (pendingRouteKey) {
+            MainActivity.ROUTE_KEYBOARD_SIZE -> {
+                backStack.clear()
+                backStack.add(SettingsRoute.HOME)
+                backStack.add(SettingsRoute.KEYBOARD)
+                backStack.add(SettingsRoute.KEYBOARD_SIZE)
+                onConsumePendingRoute()
+            }
+            MainActivity.ROUTE_TOOLBAR_CUSTOMIZE -> {
+                backStack.clear()
+                backStack.add(SettingsRoute.HOME)
+                backStack.add(SettingsRoute.KEYBOARD)
+                backStack.add(SettingsRoute.TOOLBAR_CUSTOMIZE)
+                onConsumePendingRoute()
+            }
+            MainActivity.ROUTE_DICT_MANAGER -> {
+                showDictManager = true
+                onConsumePendingRoute()
+            }
+            MainActivity.ROUTE_HOME -> {
+                backStack.clear()
+                backStack.add(SettingsRoute.HOME)
+                onConsumePendingRoute()
+            }
+        }
+    }
+
     BackHandler(enabled = backStack.size > 1) { popBack() }
 
     val activeScheme = remember(settings.schemeId, settings.customSchemeJson) {
@@ -170,8 +225,14 @@ private fun SettingsApp(preferences: ImePreferences) {
     val customScheme = remember(settings.customSchemeJson) {
         settings.customSchemeOrDefault()
     }
-    val activeTheme = remember(settings.themeId) {
-        PresetThemes.findById(settings.themeId)
+    val appearanceSummary = remember(settings.followSystemDark, settings.lightThemeId, settings.darkThemeId, settings.themeId) {
+        if (settings.followSystemDark) {
+            val l = PresetThemes.findLightById(settings.lightThemeId).name
+            val d = PresetThemes.findDarkById(settings.darkThemeId).name
+            "跟随系统（浅：$l / 深：$d）"
+        } else {
+            PresetThemes.findById(settings.themeId).name
+        }
     }
 
     Scaffold(
@@ -203,7 +264,7 @@ private fun SettingsApp(preferences: ImePreferences) {
                     imeEnabled = imeEnabled,
                     imeSelected = imeSelected,
                     activeSchemeName = activeScheme.name,
-                    activeThemeName = activeTheme.name,
+                    activeThemeName = appearanceSummary,
                     onOpenImeSettings = {
                         context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
                     },
@@ -235,10 +296,17 @@ private fun SettingsApp(preferences: ImePreferences) {
                 SettingsRoute.KEYBOARD -> KeyboardSettingsPage(
                     settings = settings,
                     onOpenSizePreview = { navigateTo(SettingsRoute.KEYBOARD_SIZE) },
+                    onOpenToolbarCustomizer = { navigateTo(SettingsRoute.TOOLBAR_CUSTOMIZE) },
                     onOpenNumpadSlots = { navigateTo(SettingsRoute.NUMPAD_SLOTS) },
                     onOpenSymbolPackManager = { showSymbolPackManager = true },
                     onToggleSwipeUp = { scope.launch { preferences.setEnableSwipeUpSymbols(it) } },
                     onToggleHaptic = { scope.launch { preferences.setHapticFeedback(it) } }
+                )
+
+                SettingsRoute.TOOLBAR_CUSTOMIZE -> ToolbarCustomizerPage(
+                    selectedActions = settings.toolbarActions(),
+                    onUpdateActionIds = { ids -> scope.launch { preferences.setToolbarActionIds(ids) } },
+                    onResetDefault = { scope.launch { preferences.resetToolbarActions() } }
                 )
 
                 SettingsRoute.KEYBOARD_SIZE -> KeyboardSizePreviewPage(
@@ -261,12 +329,9 @@ private fun SettingsApp(preferences: ImePreferences) {
 
                 SettingsRoute.APPEARANCE -> AppearanceSettingsPage(
                     settings = settings,
-                    onSelectTheme = { id ->
-                        scope.launch {
-                            preferences.setFollowSystemDark(false)
-                            preferences.setThemeId(id)
-                        }
-                    },
+                    onSelectLightTheme = { id -> scope.launch { preferences.setLightThemeId(id) } },
+                    onSelectDarkTheme = { id -> scope.launch { preferences.setDarkThemeId(id) } },
+                    onSelectManualTheme = { id -> scope.launch { preferences.setThemeId(id) } },
                     onToggleFollowDark = { scope.launch { preferences.setFollowSystemDark(it) } }
                 )
 
@@ -525,12 +590,14 @@ private fun ShuangpinSchemesPage(
 private fun KeyboardSettingsPage(
     settings: ImeSettings,
     onOpenSizePreview: () -> Unit,
+    onOpenToolbarCustomizer: () -> Unit,
     onOpenNumpadSlots: () -> Unit,
     onOpenSymbolPackManager: () -> Unit,
     onToggleSwipeUp: (Boolean) -> Unit,
     onToggleHaptic: (Boolean) -> Unit
 ) {
     val filledCount = settings.numpadSlots().count { it.isNotEmpty() }
+    val toolbarPreview = settings.toolbarActions().joinToString(" · ") { it.shortLabel }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = UiLayoutSpec.ListContentPadding,
@@ -546,6 +613,13 @@ private fun KeyboardSettingsPage(
                 )
                 MenuDivider()
                 MenuEntryRow(
+                    icon = Icons.Outlined.Tune,
+                    title = "定制顶部工具栏",
+                    subtitle = toolbarPreview,
+                    onClick = onOpenToolbarCustomizer
+                )
+                MenuDivider()
+                MenuEntryRow(
                     icon = Icons.Outlined.Keyboard,
                     title = "数字键盘左侧符号栏",
                     subtitle = "已填 $filledCount / ${ImeSettings.MAX_NUMPAD_SLOTS} 格（填空式编辑）",
@@ -555,7 +629,7 @@ private fun KeyboardSettingsPage(
                 MenuEntryRow(
                     icon = Icons.Outlined.EmojiEmotions,
                     title = "符号与 Emoji 扩展包",
-                    subtitle = "16 套按需下载：角标/音标/注音/制表/藏文/假名/颜文字/Emoji",
+                    subtitle = "16 套按需下载 + 支持本地 JSON/TXT 导入",
                     onClick = onOpenSymbolPackManager
                 )
             }
@@ -583,7 +657,9 @@ private fun KeyboardSettingsPage(
 @Composable
 private fun AppearanceSettingsPage(
     settings: ImeSettings,
-    onSelectTheme: (String) -> Unit,
+    onSelectLightTheme: (String) -> Unit,
+    onSelectDarkTheme: (String) -> Unit,
+    onSelectManualTheme: (String) -> Unit,
     onToggleFollowDark: (Boolean) -> Unit
 ) {
     LazyColumn(
@@ -592,49 +668,44 @@ private fun AppearanceSettingsPage(
         verticalArrangement = Arrangement.spacedBy(UiLayoutSpec.SectionSpacing)
     ) {
         item {
-            SectionCard(title = "内置精选皮肤") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    PresetThemes.ALL.forEach { preset ->
-                        val isSelected = settings.themeId == preset.id
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(
-                                    width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color(0xFFD5DCE6),
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                                .clickable { onSelectTheme(preset.id) }
-                                .padding(8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(preset.backgroundColor))
-                                    .border(3.dp, Color(preset.accentKeyColor), CircleShape)
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = preset.name,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
+            SectionCard(title = "深浅色模式") {
                 ToggleRow(
                     title = "深浅色自动跟随系统",
-                    subtitle = "根据系统夜间模式自动在浅色/暗色皮肤之间切换",
+                    subtitle = "开启后分别为浅色模式与深色模式指定心仪皮肤，互不冲突",
                     checked = settings.followSystemDark,
                     onCheckedChange = onToggleFollowDark
                 )
+            }
+        }
+
+        if (settings.followSystemDark) {
+            item {
+                SectionCard(title = "浅色模式皮肤（白天自动启用）") {
+                    ThemeSwatchRow(
+                        themes = PresetThemes.LIGHT_THEMES,
+                        selectedId = settings.lightThemeId,
+                        onSelect = onSelectLightTheme
+                    )
+                }
+            }
+            item {
+                SectionCard(title = "深色模式皮肤（夜间自动启用）") {
+                    ThemeSwatchRow(
+                        themes = PresetThemes.DARK_THEMES,
+                        selectedId = settings.darkThemeId,
+                        onSelect = onSelectDarkTheme
+                    )
+                }
+            }
+        } else {
+            item {
+                SectionCard(title = "固定使用皮肤（不跟随系统深浅色）") {
+                    ThemeSwatchRow(
+                        themes = PresetThemes.ALL,
+                        selectedId = settings.themeId,
+                        onSelect = onSelectManualTheme
+                    )
+                }
             }
         }
 
@@ -644,6 +715,50 @@ private fun AppearanceSettingsPage(
                     "后续将支持自定义相册底图、高斯模糊度、按键透明度、圆角半径、自定义字体以及 .zip 皮肤包导入导出。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeSwatchRow(
+    themes: List<com.myinputmethod.ime.core.theme.KeyboardTheme>,
+    selectedId: String,
+    onSelect: (String) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        themes.forEach { preset ->
+            val isSelected = selectedId == preset.id
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(
+                        width = if (isSelected) 2.dp else 1.dp,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color(0xFFD5DCE6),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .clickable { onSelect(preset.id) }
+                    .padding(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color(preset.backgroundColor))
+                        .border(3.dp, Color(preset.accentKeyColor), CircleShape)
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = preset.name,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1
                 )
             }
         }

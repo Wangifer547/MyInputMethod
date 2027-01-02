@@ -13,6 +13,7 @@ import com.myinputmethod.ime.core.engine.BuiltinShuangpinSchemes
 import com.myinputmethod.ime.core.engine.ShuangpinScheme
 import com.myinputmethod.ime.core.theme.PresetThemes
 import com.myinputmethod.ime.ime.model.SymbolCatalog
+import com.myinputmethod.ime.ime.model.ToolbarAction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
@@ -28,7 +29,12 @@ private val prefsJson = Json {
 data class ImeSettings(
     val schemeId: String = BuiltinShuangpinSchemes.MOQI_ZIRANMA.id,
     val customSchemeJson: String = "",
+    /** Active theme when followSystemDark is OFF. */
     val themeId: String = PresetThemes.MOQI_CELADON.id,
+    /** Preferred light theme when followSystemDark is ON. */
+    val lightThemeId: String = PresetThemes.MOQI_CELADON.id,
+    /** Preferred dark theme when followSystemDark is ON. */
+    val darkThemeId: String = PresetThemes.OBSIDIAN_DARK.id,
     val followSystemDark: Boolean = true,
     val showShuangpinHints: Boolean = true,
     val showAuxHints: Boolean = true,
@@ -44,8 +50,25 @@ data class ImeSettings(
     /** JSON-encoded fixed-capacity [MAX_NUMPAD_SLOTS] slot list (or legacy space-separated string). */
     val numpadCustomSymbols: String = DEFAULT_NUMPAD_SYMBOLS_JSON,
     /** JSON-encoded LRU list (capacity 48) driving the "常用" tab in the Symbol panel. */
-    val commonSymbolsLruJson: String = ""
+    val commonSymbolsLruJson: String = "",
+    /** JSON-encoded list of up to 4 customizable toolbar shortcut action IDs. */
+    val toolbarActionsJson: String = DEFAULT_TOOLBAR_ACTIONS_JSON
 ) {
+    fun toolbarActions(): List<ToolbarAction> {
+        val ids = runCatching { prefsJson.decodeFromString<List<String>>(toolbarActionsJson) }
+            .getOrElse { ToolbarAction.DEFAULT_TOOLBAR_IDS }
+        val resolved = ids.mapNotNull { ToolbarAction.findById(it) }.take(ToolbarAction.MAX_TOOLBAR_SLOTS)
+        return resolved.ifEmpty { ToolbarAction.DEFAULT_TOOLBAR_IDS.mapNotNull { ToolbarAction.findById(it) } }
+    }
+
+    fun resolveEffectiveTheme(systemIsDark: Boolean): com.myinputmethod.ime.core.theme.KeyboardTheme {
+        return if (followSystemDark) {
+            if (systemIsDark) PresetThemes.findDarkById(darkThemeId)
+            else PresetThemes.findLightById(lightThemeId)
+        } else {
+            PresetThemes.findById(themeId)
+        }
+    }
     fun commonSymbolsLru(): List<String> {
         if (commonSymbolsLruJson.isBlank()) return SymbolCatalog.DEFAULT_COMMON_SYMBOLS
         return runCatching { prefsJson.decodeFromString<List<String>>(commonSymbolsLruJson) }
@@ -73,6 +96,7 @@ data class ImeSettings(
             "+", "-", "*", "/", "=", ":", "%", "@", "#", ",", "_", "~"
         )
         val DEFAULT_NUMPAD_SYMBOLS_JSON: String = prefsJson.encodeToString(DEFAULT_NUMPAD_SYMBOL_LIST)
+        val DEFAULT_TOOLBAR_ACTIONS_JSON: String = prefsJson.encodeToString(ToolbarAction.DEFAULT_TOOLBAR_IDS)
     }
     fun customSchemeOrDefault(): ShuangpinScheme {
         if (customSchemeJson.isBlank()) return BuiltinShuangpinSchemes.defaultCustomScheme()
@@ -93,6 +117,8 @@ class ImePreferences(private val context: Context) {
         val SCHEME_ID = stringPreferencesKey("scheme_id")
         val CUSTOM_SCHEME_JSON = stringPreferencesKey("custom_scheme_json")
         val THEME_ID = stringPreferencesKey("theme_id")
+        val LIGHT_THEME_ID = stringPreferencesKey("light_theme_id")
+        val DARK_THEME_ID = stringPreferencesKey("dark_theme_id")
         val FOLLOW_SYSTEM_DARK = booleanPreferencesKey("follow_system_dark")
         val SHOW_SHUANGPIN_HINTS = booleanPreferencesKey("show_shuangpin_hints")
         val SHOW_AUX_HINTS = booleanPreferencesKey("show_aux_hints")
@@ -104,6 +130,7 @@ class ImePreferences(private val context: Context) {
         val SYMBOL_PACK_RELOAD_VERSION = intPreferencesKey("symbol_pack_reload_version")
         val NUMPAD_CUSTOM_SYMBOLS = stringPreferencesKey("numpad_custom_symbols")
         val COMMON_SYMBOLS_LRU_JSON = stringPreferencesKey("common_symbols_lru_json")
+        val TOOLBAR_ACTIONS_JSON = stringPreferencesKey("toolbar_actions_json")
     }
 
     val settingsFlow: Flow<ImeSettings> = context.imeDataStore.data.map { prefs ->
@@ -111,6 +138,8 @@ class ImePreferences(private val context: Context) {
             schemeId = prefs[Keys.SCHEME_ID] ?: BuiltinShuangpinSchemes.MOQI_ZIRANMA.id,
             customSchemeJson = prefs[Keys.CUSTOM_SCHEME_JSON] ?: "",
             themeId = prefs[Keys.THEME_ID] ?: PresetThemes.MOQI_CELADON.id,
+            lightThemeId = prefs[Keys.LIGHT_THEME_ID] ?: PresetThemes.MOQI_CELADON.id,
+            darkThemeId = prefs[Keys.DARK_THEME_ID] ?: PresetThemes.OBSIDIAN_DARK.id,
             followSystemDark = prefs[Keys.FOLLOW_SYSTEM_DARK] ?: true,
             showShuangpinHints = prefs[Keys.SHOW_SHUANGPIN_HINTS] ?: true,
             showAuxHints = prefs[Keys.SHOW_AUX_HINTS] ?: true,
@@ -121,7 +150,8 @@ class ImePreferences(private val context: Context) {
             dictReloadVersion = prefs[Keys.DICT_RELOAD_VERSION] ?: 0,
             symbolPackReloadVersion = prefs[Keys.SYMBOL_PACK_RELOAD_VERSION] ?: 0,
             numpadCustomSymbols = prefs[Keys.NUMPAD_CUSTOM_SYMBOLS] ?: ImeSettings.DEFAULT_NUMPAD_SYMBOLS_JSON,
-            commonSymbolsLruJson = prefs[Keys.COMMON_SYMBOLS_LRU_JSON] ?: ""
+            commonSymbolsLruJson = prefs[Keys.COMMON_SYMBOLS_LRU_JSON] ?: "",
+            toolbarActionsJson = prefs[Keys.TOOLBAR_ACTIONS_JSON] ?: ImeSettings.DEFAULT_TOOLBAR_ACTIONS_JSON
         )
     }
 
@@ -144,7 +174,32 @@ class ImePreferences(private val context: Context) {
     }
 
     suspend fun setThemeId(id: String) {
-        context.imeDataStore.edit { it[Keys.THEME_ID] = id }
+        val picked = PresetThemes.findById(id)
+        context.imeDataStore.edit {
+            it[Keys.THEME_ID] = picked.id
+            // Also keep matching light/dark slot updated so toggling followSystemDark stays harmonious!
+            if (picked.isDark) {
+                it[Keys.DARK_THEME_ID] = picked.id
+            } else {
+                it[Keys.LIGHT_THEME_ID] = picked.id
+            }
+        }
+    }
+
+    suspend fun setLightThemeId(id: String) {
+        val picked = PresetThemes.findLightById(id)
+        context.imeDataStore.edit {
+            it[Keys.LIGHT_THEME_ID] = picked.id
+            it[Keys.THEME_ID] = picked.id
+        }
+    }
+
+    suspend fun setDarkThemeId(id: String) {
+        val picked = PresetThemes.findDarkById(id)
+        context.imeDataStore.edit {
+            it[Keys.DARK_THEME_ID] = picked.id
+            it[Keys.THEME_ID] = picked.id
+        }
     }
 
     suspend fun setFollowSystemDark(enabled: Boolean) {
@@ -218,5 +273,17 @@ class ImePreferences(private val context: Context) {
 
     suspend fun resetCommonSymbolsLru() {
         context.imeDataStore.edit { it[Keys.COMMON_SYMBOLS_LRU_JSON] = "" }
+    }
+
+    suspend fun setToolbarActionIds(ids: List<String>) {
+        val valid = ids.mapNotNull { ToolbarAction.findById(it)?.id }
+            .distinct()
+            .take(ToolbarAction.MAX_TOOLBAR_SLOTS)
+            .ifEmpty { ToolbarAction.DEFAULT_TOOLBAR_IDS }
+        context.imeDataStore.edit { it[Keys.TOOLBAR_ACTIONS_JSON] = prefsJson.encodeToString(valid) }
+    }
+
+    suspend fun resetToolbarActions() {
+        context.imeDataStore.edit { it[Keys.TOOLBAR_ACTIONS_JSON] = ImeSettings.DEFAULT_TOOLBAR_ACTIONS_JSON }
     }
 }

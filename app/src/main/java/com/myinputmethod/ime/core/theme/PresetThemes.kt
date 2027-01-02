@@ -88,6 +88,15 @@ object PresetThemes {
         INK_GOLD_DARK
     )
 
+    val LIGHT_THEMES: List<KeyboardTheme> = ALL.filter { !it.isDark }
+    val DARK_THEMES: List<KeyboardTheme> = ALL.filter { it.isDark }
+
     fun findById(id: String): KeyboardTheme =
         ALL.firstOrNull { it.id == id } ?: MOQI_CELADON
+
+    fun findLightById(id: String): KeyboardTheme =
+        LIGHT_THEMES.firstOrNull { it.id == id } ?: MOQI_CELADON
+
+    fun findDarkById(id: String): KeyboardTheme =
+        DARK_THEMES.firstOrNull { it.id == id } ?: OBSIDIAN_DARK
 }

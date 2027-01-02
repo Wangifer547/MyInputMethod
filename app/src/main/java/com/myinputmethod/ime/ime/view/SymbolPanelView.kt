@@ -104,6 +104,11 @@ class SymbolPanelView @JvmOverloads constructor(
         addView(bottomBar, LayoutParams(LayoutParams.MATCH_PARENT, dp(48)))
     }
 
+    fun openCategory(categoryId: String) {
+        selectedCategoryId = categoryId
+        lastRenderedSignature = ""
+    }
+
     fun selectCategoryForLanguage(language: InputLanguage) {
         if (selectedCategoryId == SymbolCatalog.CHINESE_ID && language == InputLanguage.ENGLISH) {
             selectedCategoryId = SymbolCatalog.ENGLISH_ID

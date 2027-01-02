@@ -1,9 +1,11 @@
 package com.myinputmethod.ime.core.dict
 
 import android.content.Context
+import android.net.Uri
 import com.myinputmethod.ime.ime.model.SymbolCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.net.HttpURLConnection
@@ -28,7 +30,8 @@ data class InstalledSymbolPack(
     val id: String,
     val title: String,
     val itemCount: Int,
-    val sizeBytes: Long
+    val sizeBytes: Long,
+    val isCustomImport: Boolean = false
 )
 
 /**
@@ -203,6 +206,7 @@ object SymbolPackManager {
 
     suspend fun listInstalledPacks(context: Context): List<InstalledSymbolPack> =
         withContext(Dispatchers.IO) {
+            val catalogIds = CATALOG.map { it.id }.toSet()
             val dir = packDir(context)
             dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
                 .orEmpty()
@@ -213,11 +217,80 @@ object SymbolPackManager {
                             id = cat.id,
                             title = cat.title,
                             itemCount = cat.items.size,
-                            sizeBytes = file.length()
+                            sizeBytes = file.length(),
+                            isCustomImport = cat.id !in catalogIds
                         )
                     }.getOrNull()
                 }
         }
+
+    suspend fun previewInstalledById(context: Context, packId: String): Result<SymbolCategory> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(packDir(context), "$packId.json")
+                json.decodeFromString<SymbolCategory>(file.readText(Charsets.UTF_8))
+            }
+        }
+
+    /**
+     * Imports a user-provided local symbol pack:
+     * - Supports standard JSON (`SymbolCategory`: `{"id":"...","title":"...","columns":6,"items":[...]}`)
+     * - Or plain UTF-8 `.txt` where symbols/kaomoji are separated by spaces or newlines!
+     */
+    suspend fun importLocalSymbolPack(
+        context: Context,
+        uri: Uri,
+        displayName: String
+    ): Result<Pair<String, Int>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText() }
+                ?: error("无法读取所选文件")
+
+            val baseTitle = displayName.substringBeforeLast('.').ifBlank { "自定义符号" }.take(8)
+            val safeId = "local_" + buildString {
+                for (c in baseTitle) {
+                    if (c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' || c.code in 0x4E00..0x9FFF) {
+                        append(c)
+                    } else {
+                        append('_')
+                    }
+                }
+            }.ifBlank { System.currentTimeMillis().toString() }
+
+            val parsed: SymbolCategory = if (raw.trimStart().startsWith("{")) {
+                val decoded = json.decodeFromString<SymbolCategory>(raw)
+                decoded.copy(
+                    id = safeId,
+                    title = decoded.title.ifBlank { baseTitle }.take(8),
+                    columns = decoded.columns.coerceIn(2, 6),
+                    items = decoded.items.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                )
+            } else {
+                val items = raw.split(Regex("\\s+")).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                val isWide = items.any { it.length >= 4 }
+                SymbolCategory(
+                    id = safeId,
+                    title = baseTitle,
+                    columns = if (isWide) 3 else 6,
+                    items = items
+                )
+            }
+
+            if (parsed.items.isEmpty()) error("未解析到有效符号（支持 JSON 或空格/换行分隔的 TXT）")
+
+            val dir = packDir(context)
+            val tmp = File(dir, "$safeId.${System.nanoTime()}.tmp")
+            val finalFile = File(dir, "$safeId.json")
+            tmp.writeText(json.encodeToString(parsed), Charsets.UTF_8)
+            if (finalFile.exists()) finalFile.delete()
+            if (!tmp.renameTo(finalFile)) {
+                tmp.copyTo(finalFile, overwrite = true)
+                tmp.delete()
+            }
+            parsed.title to parsed.items.size
+        }
+    }
 
     suspend fun removePack(context: Context, packId: String): Boolean =
         withContext(Dispatchers.IO) {
