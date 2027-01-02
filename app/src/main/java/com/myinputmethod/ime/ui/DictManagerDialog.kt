@@ -58,6 +58,7 @@ import com.myinputmethod.ime.core.dict.DictPackManager
 import com.myinputmethod.ime.core.dict.DictPreviewData
 import com.myinputmethod.ime.core.engine.InstalledExtraPack
 import com.myinputmethod.ime.core.prefs.ImePreferences
+import com.myinputmethod.ime.ui.UiLayoutSpec.appScaffoldContent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -217,15 +218,25 @@ fun DictManagerDialog(
                 }
             ) { innerPadding ->
                 LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .navigationBarsPadding()
-                        .imePadding()
-                        .padding(horizontal = 16.dp),
-                    contentPadding = PaddingValues(bottom = 44.dp),
+                    modifier = Modifier.appScaffoldContent(innerPadding),
+                    contentPadding = UiLayoutSpec.ListContentPadding,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8E6))
+                        ) {
+                            Text(
+                                text = "网络提示：开源词库托管于 GitHub 与公共 CDN，若下载或预览失败，请检查网络连接或尝试开启系统代理后重试。",
+                                modifier = Modifier.padding(12.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF7A5600)
+                            )
+                        }
+                    }
+
                     item {
                         Text(
                             "扩展词库采用本地 SQLite 磁盘索引，安装再多词库也几乎不占运行内存；点击任意词库卡片可预览词条。",
@@ -370,8 +381,6 @@ fun DictManagerDialog(
                             onRemove = { startUninstall(pack.id, pack.name) }
                         )
                     }
-
-                    item { Spacer(Modifier.height(24.dp)) }
                 }
             }
         }

@@ -41,6 +41,8 @@ class MoqiShuangpinEngine(
     private var codec: ShuangpinCodec = ShuangpinCodec(initialScheme)
 
     private val rawBuffer = StringBuilder()
+    /** Cursor offset inside [rawBuffer], strictly clamped in [0, rawBuffer.length] (never wraps). */
+    private var rawCursor: Int = 0
     private val committedPrefixText = StringBuilder()
     private val committedPrefixPinyin = mutableListOf<String>()
     private var lastCandidates: List<CandidateItem> = emptyList()
@@ -53,27 +55,41 @@ class MoqiShuangpinEngine(
 
     override fun onKey(ch: Char): EngineResult {
         val c = ch.lowercaseChar()
+        val pos = rawCursor.coerceIn(0, rawBuffer.length)
         if (c == SPLIT_DELIMITER) {
-            // Avoid leading or duplicate split delimiters
-            if (rawBuffer.isEmpty() || rawBuffer.last() == SPLIT_DELIMITER) {
+            // Avoid leading, trailing-duplicate, or adjacent split delimiters
+            if (pos == 0 || rawBuffer[pos - 1] == SPLIT_DELIMITER ||
+                (pos < rawBuffer.length && rawBuffer[pos] == SPLIT_DELIMITER)
+            ) {
                 return computeResult()
             }
-            rawBuffer.append(SPLIT_DELIMITER)
+            rawBuffer.insert(pos, SPLIT_DELIMITER)
+            rawCursor = pos + 1
             return computeResult()
         }
-        rawBuffer.append(c)
+        rawBuffer.insert(pos, c)
+        rawCursor = pos + 1
         return computeResult()
     }
 
     override fun onBackspace(): EngineResult {
-        if (rawBuffer.isNotEmpty()) {
-            rawBuffer.deleteCharAt(rawBuffer.length - 1)
+        val pos = rawCursor.coerceIn(0, rawBuffer.length)
+        if (pos > 0) {
+            rawBuffer.deleteCharAt(pos - 1)
+            rawCursor = pos - 1
         } else if (committedPrefixText.isNotEmpty()) {
             committedPrefixText.deleteCharAt(committedPrefixText.length - 1)
             if (committedPrefixPinyin.isNotEmpty()) {
                 committedPrefixPinyin.removeAt(committedPrefixPinyin.lastIndex)
             }
         }
+        return computeResult()
+    }
+
+    override fun onMoveCursor(delta: Int): EngineResult {
+        if (rawBuffer.isEmpty() || delta == 0) return computeResult()
+        // Strictly stop at 0 and rawBuffer.length — never wrap around
+        rawCursor = (rawCursor + delta).coerceIn(0, rawBuffer.length)
         return computeResult()
     }
 
@@ -106,6 +122,7 @@ class MoqiShuangpinEngine(
         while (rawBuffer.isNotEmpty() && rawBuffer[0] == SPLIT_DELIMITER) {
             rawBuffer.deleteCharAt(0)
         }
+        rawCursor = rawBuffer.length
 
         if (rawBuffer.isEmpty()) {
             val finalText = committedPrefixText.toString()
@@ -134,6 +151,7 @@ class MoqiShuangpinEngine(
 
     private fun clearState() {
         rawBuffer.clear()
+        rawCursor = 0
         committedPrefixText.clear()
         committedPrefixPinyin.clear()
         lastCandidates = emptyList()
@@ -168,12 +186,17 @@ class MoqiShuangpinEngine(
         } else {
             raw
         }
+        val rawWithCaret = if (rawCursor in 0 until raw.length) {
+            raw.substring(0, rawCursor) + "│" + raw.substring(rawCursor)
+        } else {
+            raw
+        }
         val display = buildString {
             if (committedPrefixText.isNotEmpty()) {
                 append(committedPrefixText)
                 append(" ")
             }
-            append(raw)
+            append(rawWithCaret)
             if (previewSuffix != raw) {
                 append("  ")
                 append(previewSuffix)

@@ -15,14 +15,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.EmojiEmotions
@@ -53,7 +51,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -87,6 +84,7 @@ import com.myinputmethod.ime.core.engine.BuiltinShuangpinSchemes
 import com.myinputmethod.ime.core.prefs.ImePreferences
 import com.myinputmethod.ime.core.prefs.ImeSettings
 import com.myinputmethod.ime.core.theme.PresetThemes
+import com.myinputmethod.ime.ui.UiLayoutSpec.appScaffoldContent
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -95,6 +93,7 @@ private enum class SettingsRoute(val title: String) {
     INPUT("输入设置"),
     SHUANGPIN_SCHEMES("双拼方案"),
     KEYBOARD("键盘设置"),
+    KEYBOARD_SIZE("尺寸与全面屏适配"),
     NUMPAD_SLOTS("数字键盘符号栏"),
     APPEARANCE("外观与皮肤"),
     VOICE("语音设置"),
@@ -198,13 +197,7 @@ private fun SettingsApp(preferences: ImePreferences) {
             )
         }
     ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .navigationBarsPadding()
-                .imePadding()
-        ) {
+        Box(modifier = Modifier.appScaffoldContent(innerPadding)) {
             when (currentRoute) {
                 SettingsRoute.HOME -> HomeSettingsPage(
                     imeEnabled = imeEnabled,
@@ -219,8 +212,7 @@ private fun SettingsApp(preferences: ImePreferences) {
                         imm.showInputMethodPicker()
                     },
                     onNavigate = ::navigateTo,
-                    onOpenDictManager = { showDictManager = true },
-                    onOpenSymbolPackManager = { showSymbolPackManager = true }
+                    onOpenDictManager = { showDictManager = true }
                 )
 
                 SettingsRoute.INPUT -> InputSettingsPage(
@@ -242,12 +234,23 @@ private fun SettingsApp(preferences: ImePreferences) {
 
                 SettingsRoute.KEYBOARD -> KeyboardSettingsPage(
                     settings = settings,
+                    onOpenSizePreview = { navigateTo(SettingsRoute.KEYBOARD_SIZE) },
                     onOpenNumpadSlots = { navigateTo(SettingsRoute.NUMPAD_SLOTS) },
                     onOpenSymbolPackManager = { showSymbolPackManager = true },
                     onToggleSwipeUp = { scope.launch { preferences.setEnableSwipeUpSymbols(it) } },
-                    onToggleHaptic = { scope.launch { preferences.setHapticFeedback(it) } },
+                    onToggleHaptic = { scope.launch { preferences.setHapticFeedback(it) } }
+                )
+
+                SettingsRoute.KEYBOARD_SIZE -> KeyboardSizePreviewPage(
+                    settings = settings,
                     onHeightScaleChange = { scope.launch { preferences.setKeyboardHeightScale(it) } },
-                    onBottomPaddingChange = { scope.launch { preferences.setBottomPaddingExtraDp(it) } }
+                    onBottomPaddingChange = { scope.launch { preferences.setBottomPaddingExtraDp(it) } },
+                    onResetDefault = {
+                        scope.launch {
+                            preferences.setKeyboardHeightScale(1.0f)
+                            preferences.setBottomPaddingExtraDp(8)
+                        }
+                    }
                 )
 
                 SettingsRoute.NUMPAD_SLOTS -> NumpadSymbolSlotsContent(
@@ -313,15 +316,12 @@ private fun HomeSettingsPage(
     onOpenImeSettings: () -> Unit,
     onSwitchIme: () -> Unit,
     onNavigate: (SettingsRoute) -> Unit,
-    onOpenDictManager: () -> Unit,
-    onOpenSymbolPackManager: () -> Unit
+    onOpenDictManager: () -> Unit
 ) {
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(bottom = 44.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = UiLayoutSpec.ListContentPadding,
+        verticalArrangement = Arrangement.spacedBy(UiLayoutSpec.SectionSpacing)
     ) {
         item {
             Card(
@@ -356,7 +356,7 @@ private fun HomeSettingsPage(
             }
         }
 
-        // Group 1: Core settings (inspired by Xiaomi / Sogou hierarchical menu)
+        // Group 1: Clean 5 core entries (symbol packs live cleanly under 键盘设置 without duplication)
         item {
             MenuGroupCard {
                 MenuEntryRow(
@@ -369,7 +369,7 @@ private fun HomeSettingsPage(
                 MenuEntryRow(
                     icon = Icons.Outlined.Keyboard,
                     title = "键盘设置",
-                    subtitle = "高度、底栏抬高、上滑符号、数字栏自定义",
+                    subtitle = "实时尺寸调节、上滑符号、数字栏、符号与 Emoji 扩展包",
                     onClick = { onNavigate(SettingsRoute.KEYBOARD) }
                 )
                 MenuDivider()
@@ -383,15 +383,8 @@ private fun HomeSettingsPage(
                 MenuEntryRow(
                     icon = Icons.Outlined.Book,
                     title = "词库设置",
-                    subtitle = "扩展大词库、分类词库按需下载与导入",
+                    subtitle = "扩展大词库、分类词库按需下载与本地导入",
                     onClick = onOpenDictManager
-                )
-                MenuDivider()
-                MenuEntryRow(
-                    icon = Icons.Outlined.EmojiEmotions,
-                    title = "符号与表情扩展包",
-                    subtitle = "角标、音标、拼音、注音、制表、土音、藏文、假名、俄语、颜文字、Emoji",
-                    onClick = onOpenSymbolPackManager
                 )
                 MenuDivider()
                 MenuEntryRow(
@@ -421,8 +414,6 @@ private fun HomeSettingsPage(
                 )
             }
         }
-
-        item { Spacer(Modifier.height(20.dp)) }
     }
 }
 
@@ -437,11 +428,9 @@ private fun InputSettingsPage(
     onToggleAuxHints: (Boolean) -> Unit
 ) {
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(bottom = 44.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = UiLayoutSpec.ListContentPadding,
+        verticalArrangement = Arrangement.spacedBy(UiLayoutSpec.SectionSpacing)
     ) {
         item {
             MenuGroupCard {
@@ -489,11 +478,9 @@ private fun ShuangpinSchemesPage(
 ) {
     val allSchemes = BuiltinShuangpinSchemes.ALL_BUILTIN + customScheme
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(bottom = 44.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = UiLayoutSpec.ListContentPadding,
+        verticalArrangement = Arrangement.spacedBy(UiLayoutSpec.SectionSpacing)
     ) {
         item {
             SectionCard(title = "选择内置或自定义双拼方案") {
@@ -531,34 +518,37 @@ private fun ShuangpinSchemesPage(
                 }
             }
         }
-        item { Spacer(Modifier.height(16.dp)) }
     }
 }
 
 @Composable
 private fun KeyboardSettingsPage(
     settings: ImeSettings,
+    onOpenSizePreview: () -> Unit,
     onOpenNumpadSlots: () -> Unit,
     onOpenSymbolPackManager: () -> Unit,
     onToggleSwipeUp: (Boolean) -> Unit,
-    onToggleHaptic: (Boolean) -> Unit,
-    onHeightScaleChange: (Float) -> Unit,
-    onBottomPaddingChange: (Int) -> Unit
+    onToggleHaptic: (Boolean) -> Unit
 ) {
     val filledCount = settings.numpadSlots().count { it.isNotEmpty() }
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(bottom = 44.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = UiLayoutSpec.ListContentPadding,
+        verticalArrangement = Arrangement.spacedBy(UiLayoutSpec.SectionSpacing)
     ) {
         item {
             MenuGroupCard {
                 MenuEntryRow(
+                    icon = Icons.Outlined.AspectRatio,
+                    title = "尺寸与全面屏适配（实时预览）",
+                    subtitle = "高度 ${(settings.keyboardHeightScale * 100).roundToInt()}% · 底部抬高 ${settings.bottomPaddingExtraDp} dp",
+                    onClick = onOpenSizePreview
+                )
+                MenuDivider()
+                MenuEntryRow(
                     icon = Icons.Outlined.Keyboard,
                     title = "数字键盘左侧符号栏",
-                    subtitle = "已填 $filledCount / ${ImeSettings.MAX_NUMPAD_SLOTS} 个符号（填空式编辑）",
+                    subtitle = "已填 $filledCount / ${ImeSettings.MAX_NUMPAD_SLOTS} 格（填空式编辑）",
                     onClick = onOpenNumpadSlots
                 )
                 MenuDivider()
@@ -575,7 +565,7 @@ private fun KeyboardSettingsPage(
             SectionCard(title = "手势与触感") {
                 ToggleRow(
                     title = "26 键上滑输入数字与符号",
-                    subtitle = "键面顶部显示对应数字/符号，按键向上滑动直接上屏",
+                    subtitle = "键面顶部显示对应数字/符号（中文引号支持上下文智能左右配对）",
                     checked = settings.enableSwipeUpSymbols,
                     onCheckedChange = onToggleSwipeUp
                 )
@@ -584,31 +574,6 @@ private fun KeyboardSettingsPage(
                     subtitle = "在红米 K80 X 轴线性马达上提供清脆点击感",
                     checked = settings.hapticFeedback,
                     onCheckedChange = onToggleHaptic
-                )
-            }
-        }
-
-        item {
-            SectionCard(title = "尺寸与全面屏适配") {
-                Text(
-                    "键盘高度缩放：${(settings.keyboardHeightScale * 100).roundToInt()}%",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Slider(
-                    value = settings.keyboardHeightScale,
-                    onValueChange = onHeightScaleChange,
-                    valueRange = 0.85f..1.25f
-                )
-
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "全面屏手势底部额外抬高：${settings.bottomPaddingExtraDp} dp",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Slider(
-                    value = settings.bottomPaddingExtraDp.toFloat(),
-                    onValueChange = { onBottomPaddingChange(it.roundToInt()) },
-                    valueRange = 0f..32f
                 )
             }
         }
@@ -622,11 +587,9 @@ private fun AppearanceSettingsPage(
     onToggleFollowDark: (Boolean) -> Unit
 ) {
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(bottom = 44.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = UiLayoutSpec.ListContentPadding,
+        verticalArrangement = Arrangement.spacedBy(UiLayoutSpec.SectionSpacing)
     ) {
         item {
             SectionCard(title = "内置精选皮肤") {
@@ -690,11 +653,9 @@ private fun AppearanceSettingsPage(
 @Composable
 private fun VoiceSettingsPage() {
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(bottom = 44.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = UiLayoutSpec.ListContentPadding,
+        verticalArrangement = Arrangement.spacedBy(UiLayoutSpec.SectionSpacing)
     ) {
         item {
             SectionCard(title = "Phase 3 · 键盘内置中英混合语音") {
@@ -715,16 +676,14 @@ private fun TestSandboxPage() {
     var numberText by remember { mutableStateOf("") }
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(bottom = 44.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = UiLayoutSpec.ListContentPadding,
+        verticalArrangement = Arrangement.spacedBy(UiLayoutSpec.SectionSpacing)
     ) {
         item {
             SectionCard(title = "真机全功能测试区") {
                 Text(
-                    "• 词内单形辅：xyfu / xypfu / xypfui / xyfui（形辅）\n• 预编辑删空：输入任意字母或选词后全删，验证无首字残留\n• 候选下拉：打字时点候选栏「⌄ 展开」多列选词\n• 上滑快输：26 键向上滑动直接输出顶部数字或符号\n• 数字栏滑动：切到 123 键盘体验左侧可滑动符号栏",
+                    "• 词内单形辅：xyfu / xypfu / xypfui / xyfui（形辅）\n• 预编辑游标：打字时左右滑空格移动预编辑区光标（边界不循环）\n• 智能引号：中文模式下上滑 x（“”）或 c（‘’）自动左右配对\n• 候选下拉：打字时点候选栏「⌄ 展开」多列选词\n• 数字栏滑动：切到 123 键盘体验左侧 12 槽位可滑符号栏",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -761,25 +720,22 @@ private fun TestSandboxPage() {
                 )
             }
         }
-        item { Spacer(Modifier.height(24.dp)) }
     }
 }
 
 @Composable
 private fun AboutPage() {
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(bottom = 44.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = UiLayoutSpec.ListContentPadding,
+        verticalArrangement = Arrangement.spacedBy(UiLayoutSpec.SectionSpacing)
     ) {
         item {
             SectionCard(title = "墨韵双拼 (MyInputMethod)") {
                 Text("当前版本：v${BuildConfig.VERSION_NAME}", fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "已完成：\n• Phase 1：原生稳固 Canvas 键盘底座与全面屏适配\n• Phase 2：12 万核心词库 + 墨奇自然码词内形辅 + 可视化自定义双拼\n• Phase 2.5：SQLite 磁盘扩展词库并行下载与预览、渐进自学习、动态分词、候选下拉网格、26 键上滑快输、16 槽位数字栏与多级设置页\n\n下一步：\n• Phase 3：内置离线中英混合语音识别\n• Phase 4：自定义相册底图与可分享皮肤包",
+                    "已完成：\n• Phase 1：原生稳固 Canvas 键盘底座与全面屏适配\n• Phase 2：12 万核心词库 + 墨奇自然码词内形辅 + 可视化自定义双拼\n• Phase 2.5：SQLite 磁盘扩展词库、16 套符号/Emoji 扩展包、渐进自学习、动态分词、预编辑光标滑动、智能成对引号、候选下拉网格、1:1 实时尺寸调节与多级设置页\n\n下一步：\n• Phase 3：内置离线中英混合语音识别\n• Phase 4：自定义相册底图与可分享皮肤包",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

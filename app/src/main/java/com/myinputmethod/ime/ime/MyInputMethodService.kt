@@ -75,6 +75,9 @@ class MyInputMethodService :
     private var loadedSymbolPackVersion: Int = -1
     private var installedExtraSymbolCategories: List<SymbolCategory> = emptyList()
     private var isCandidateGridExpanded: Boolean = false
+    // Fallback pairing toggle if an app refuses getTextBeforeCursor()
+    private var fallbackDoubleQuoteOpen: Boolean = false
+    private var fallbackSingleQuoteOpen: Boolean = false
     private var navBarBottomInsetPx: Int = 0
     private var bannerClearJob: Job? = null
 
@@ -320,7 +323,8 @@ class MyInputMethodService :
                     val committed = inputEngine.onSpace()
                     applyEngineResult(committed)
                 }
-                ic.commitText(action.text, 1)
+                val textToCommit = resolveSmartSymbol(ic, action.text)
+                ic.commitText(textToCommit, 1)
             }
 
             KeyAction.Backspace -> {
@@ -396,6 +400,12 @@ class MyInputMethodService :
 
     override fun onCursorMove(delta: Int) {
         if (delta == 0) return
+        if (stateMachine.state.isComposing) {
+            // While composing Chinese, spacebar swipe moves the preedit cursor (stops at ends, no wrap)
+            val result = inputEngine.onMoveCursor(delta)
+            applyEngineResult(result)
+            return
+        }
         val keyCode = if (delta > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
         repeat(kotlin.math.abs(delta)) {
             sendDownUpKeyEvents(keyCode)
@@ -485,6 +495,46 @@ class MyInputMethodService :
             stateMachine.clearComposing()
         }
         renderAll()
+    }
+
+    private fun resolveSmartSymbol(ic: android.view.inputmethod.InputConnection, rawSymbol: String): String {
+        return when (rawSymbol) {
+            "“”" -> resolvePairedQuote(ic, open = '“', close = '”', isDouble = true)
+            "‘’" -> resolvePairedQuote(ic, open = '‘', close = '’', isDouble = false)
+            else -> rawSymbol
+        }
+    }
+
+    /**
+     * Context-aware Chinese quote pairing: scans text before the cursor to check whether
+     * an opening quote is currently unclosed; automatically handles deletions & focus switches!
+     */
+    private fun resolvePairedQuote(
+        ic: android.view.inputmethod.InputConnection,
+        open: Char,
+        close: Char,
+        isDouble: Boolean
+    ): String {
+        val before = runCatching { ic.getTextBeforeCursor(200, 0)?.toString() }.getOrNull()
+        if (before != null) {
+            var depth = 0
+            for (ch in before) {
+                if (ch == open) depth++
+                else if (ch == close && depth > 0) depth--
+            }
+            val shouldClose = depth > 0
+            if (isDouble) fallbackDoubleQuoteOpen = !shouldClose else fallbackSingleQuoteOpen = !shouldClose
+            return if (shouldClose) close.toString() else open.toString()
+        }
+        return if (isDouble) {
+            val out = if (fallbackDoubleQuoteOpen) close.toString() else open.toString()
+            fallbackDoubleQuoteOpen = !fallbackDoubleQuoteOpen
+            out
+        } else {
+            val out = if (fallbackSingleQuoteOpen) close.toString() else open.toString()
+            fallbackSingleQuoteOpen = !fallbackSingleQuoteOpen
+            out
+        }
     }
 
     private fun commitDirectText(text: String) {

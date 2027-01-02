@@ -68,9 +68,9 @@ data class ImeSettings(
         numpadSlots().filter { it.isNotEmpty() }.ifEmpty { DEFAULT_NUMPAD_SYMBOL_LIST }
 
     companion object {
-        const val MAX_NUMPAD_SLOTS = 16
+        const val MAX_NUMPAD_SLOTS = 12
         val DEFAULT_NUMPAD_SYMBOL_LIST: List<String> = listOf(
-            "+", "-", "*", "/", "=", ":", "%", "@", "#", ",", "_", "~", "(", ")", "¥", "$"
+            "+", "-", "*", "/", "=", ":", "%", "@", "#", ",", "_", "~"
         )
         val DEFAULT_NUMPAD_SYMBOLS_JSON: String = prefsJson.encodeToString(DEFAULT_NUMPAD_SYMBOL_LIST)
     }

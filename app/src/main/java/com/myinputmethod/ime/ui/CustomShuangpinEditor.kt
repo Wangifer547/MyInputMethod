@@ -49,6 +49,7 @@ import com.myinputmethod.ime.core.engine.AuxCodeType
 import com.myinputmethod.ime.core.engine.BuiltinShuangpinSchemes
 import com.myinputmethod.ime.core.engine.ShuangpinScheme
 import com.myinputmethod.ime.core.engine.ZeroInitialRule
+import com.myinputmethod.ime.ui.UiLayoutSpec.appScaffoldContent
 
 private val QWERTY_ROWS = listOf(
     listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p"),
@@ -124,12 +125,9 @@ fun CustomShuangpinEditorDialog(
             ) { innerPadding ->
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .navigationBarsPadding()
-                        .imePadding()
+                        .appScaffoldContent(innerPadding)
                         .verticalScroll(rememberScrollState())
-                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 52.dp),
+                        .padding(UiLayoutSpec.ListContentPadding),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     // 1. Base template shortcuts
@@ -243,8 +241,6 @@ fun CustomShuangpinEditorDialog(
                             }
                         }
                     }
-
-                    Spacer(Modifier.height(16.dp))
                 }
             }
         }

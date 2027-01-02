@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,8 +45,7 @@ private val PRESET_QUICK_SYMBOLS = listOf(
 )
 
 /**
- * Fixed-capacity (16-slot) fill-in-the-blank visual editor for the scrollable numpad left symbol rail.
- * Tap any numbered slot to fill or replace its character via a clean popup picker/input dialog.
+ * Fixed-capacity (12-slot, 3x4 grid) fill-in-the-blank visual editor for the scrollable numpad symbol rail.
  */
 @Composable
 fun NumpadSymbolSlotsContent(
@@ -62,20 +59,18 @@ fun NumpadSymbolSlotsContent(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .navigationBarsPadding()
-            .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 52.dp),
+            .padding(UiLayoutSpec.ListContentPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "数字键盘左侧滑动栏上限为 ${ImeSettings.MAX_NUMPAD_SLOTS} 个槽位。点击任意格子即可像填空一样设置或更换符号，留空的格子会自动跳过。",
+            text = "数字键盘左侧滑动栏上限为 ${ImeSettings.MAX_NUMPAD_SLOTS} 个槽位（3×4）。点击任意格子像填空一样填入或修改符号，留空格子会自动跳过。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        // 4 x 4 grid of numbered slots
-        for (row in 0 until 4) {
+        // 3 x 4 grid of 12 numbered slots
+        for (row in 0 until 3) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -88,7 +83,7 @@ fun NumpadSymbolSlotsContent(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(74.dp)
+                            .height(78.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(if (isEmpty) Color(0xFFF3F5F7) else Color.White)
                             .border(
@@ -122,7 +117,7 @@ fun NumpadSymbolSlotsContent(
             onClick = onResetDefault,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("恢复默认 16 个常用符号（+ - * / = : % @ ...）")
+            Text("恢复默认 12 个常用符号（+ - * / = : % @ # , _ ~）")
         }
     }
 

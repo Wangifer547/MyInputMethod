@@ -18,7 +18,7 @@ object KeyboardLayouts {
         'y' to "6", 'u' to "7", 'i' to "8", 'o' to "9", 'p' to "0",
         'a' to "@", 's' to "#", 'd' to "¥", 'f' to "%", 'g' to "&",
         'h' to "-", 'j' to "+", 'k' to "（", 'l' to "）",
-        'z' to "！", 'x' to "“", 'c' to "‘", 'v' to "：", 'b' to "；", 'n' to "/", 'm' to "？"
+        'z' to "！", 'x' to "“”", 'c' to "‘’", 'v' to "：", 'b' to "；", 'n' to "/", 'm' to "？"
     )
 
     private val swipeUpEnMap = mapOf(

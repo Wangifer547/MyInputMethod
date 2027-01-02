@@ -36,6 +36,9 @@ interface InputEngine {
 
     fun onBackspace(): EngineResult
 
+    /** Moves the cursor within the active composing buffer, clamped strictly to [0, length] without wrapping. */
+    fun onMoveCursor(delta: Int): EngineResult
+
     fun onSpace(): EngineResult
 
     fun onEnter(): EngineResult

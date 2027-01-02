@@ -164,6 +164,34 @@ class MoqiShuangpinEngineTest {
         assertEquals(null, afterAllDeleted.committedText)
     }
 
+    @Test
+    fun preeditCursorMovesWithoutWrappingAndEditsAtCursor() {
+        val engine = MoqiShuangpinEngine(repo, InMemoryUserDictStore(), BuiltinShuangpinSchemes.MOQI_ZIRANMA)
+        type(engine, "xyfu")
+
+        // Move left by 2 -> cursor between xy and fu ("xy│fu")
+        val mid = engine.onMoveCursor(-2)
+        assertTrue("Expected visible caret in composingDisplay: ${mid.composingDisplay}", mid.composingDisplay.contains("xy│fu"))
+
+        // Insert Moqi aux 'p' right at cursor -> becomes "xypfu" -> "形辅" jumps to #1!
+        val afterInsert = engine.onKey('p')
+        assertEquals("xypfu", afterInsert.composingRaw)
+        assertEquals("形辅", afterInsert.candidates.firstOrNull()?.text)
+
+        // Clamp strictly at left boundary (0) — never wrap around to the end!
+        val atStart = engine.onMoveCursor(-99)
+        assertTrue(atStart.composingDisplay.startsWith("│xypfu"))
+        // Backspace at 0 does not delete trailing 'u'
+        val stillIntact = engine.onBackspace()
+        assertEquals("xypfu", stillIntact.composingRaw)
+
+        // Clamp strictly at right boundary (length) — never wrap around to 0!
+        val atEnd = engine.onMoveCursor(99)
+        assertTrue(!atEnd.composingDisplay.contains("│"))
+        val delLast = engine.onBackspace()
+        assertEquals("xypf", delLast.composingRaw)
+    }
+
     private fun type(engine: InputEngine, keys: String): EngineResult {
         var res = EngineResult()
         for (c in keys) {
